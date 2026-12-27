@@ -1,14 +1,15 @@
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { BookOpen } from "lucide-react";
 import type { ReactNode } from "react";
-import type { LearningResume } from "@aistudy/contracts";
+import type { LearningResume, TeachingActivity } from "@aistudy/contracts";
+import { teachingActivityGenerateStatusLabel } from "../teaching/today-activity";
 import { unitProgress } from "../teaching/unit-progress";
 import { ui } from "../design/ui";
 import type { TodayCourse, TodayResumeState } from "./today-read";
 import { todayCourseGoalSummary } from "./today-course-goal";
 import { continueMathObject, ContinueMathPreview } from "./continue-math-preview";
 
-type ActivityContext = { title: string; courseId: string | null; id?: string; contentVersion?: number };
+export type ActivityContext = { title: string; courseId: string | null; id?: string; contentVersion?: number; generateStatus?: TeachingActivity["generateStatus"] };
 
 /** Position is a reading checkpoint, never an inferred completion/mastery score. */
 export function continuePosition(activity: ActivityContext | null | undefined, resume?: LearningResume | null) {
@@ -47,6 +48,12 @@ export function ContinueCard({ item, activity, courseTitle, course, timeZone, re
           {estimateMinutes != null ? <><span aria-hidden="true">·</span><span className="tabular-nums">预计 {estimateMinutes} 分钟</span></> : null}
         </div>
         <h2 className="mt-1.5 break-words font-serif text-[21px] leading-[1.45] font-medium tracking-[-0.015em] text-text sm:text-[22px]">{activity ? `继续学习：${activity.title}` : done ? `已学完：${done.title}` : item ? `上次对话：${item.title}` : currentCourse ? "今天先学一个小节" : "从一个问题、一次练习或一篇笔记开始"}</h2>
+        {activity?.generateStatus && (activity.generateStatus !== "ready" || activity.contentVersion === 0) ? (
+          <p role="status" className="mt-1 text-xs leading-5 text-text-2">{teachingActivityGenerateStatusLabel(activity.generateStatus, activity)}</p>
+        ) : null}
+        {!activity && item?.lastUserText && item.title !== item.lastUserText ? (
+          <p className="mt-2 line-clamp-2 break-words text-sm leading-6 text-text-2">{item.lastUserText}</p>
+        ) : null}
         {done ? <p className="mt-2 text-sm leading-6 text-text-2">可以接着学下一节，或者先复习刚学的内容。</p> : null}
         {goalSummary ? <p className="mt-2 text-sm leading-6 text-text-2">{goalSummary}</p> : null}
         {position ? <div className="mt-3.5 space-y-2"><p className="text-xs tabular-nums text-text-2">上次停在第 {position.current} / {position.total} 单元</p><progress className="h-1.5 w-full max-w-80 overflow-hidden rounded-full accent-accent [&::-webkit-progress-bar]:bg-surface-2 [&::-webkit-progress-value]:rounded-full [&::-webkit-progress-value]:bg-accent [&::-moz-progress-bar]:bg-accent" aria-label="上次阅读位置" value={position.current} max={position.total} /></div> : null}

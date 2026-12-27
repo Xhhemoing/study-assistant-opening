@@ -27,16 +27,15 @@ export const cardGradeOptions = [
   { grade: "good", label: "记得" }, { grade: "easy", label: "轻松" },
 ] as const;
 
-function CardRenderer({ step, locked, onSelectGrade }: StepRendererProps<CardStep>) {
+function CardRenderer({ step, locked, content, onSelectGrade }: StepRendererProps<CardStep>) {
   return <div className="space-y-6">
-    <div className="prose-reading text-lg leading-8"><LearningProse text={step.front} /></div>
-    {step.flipped ? <>
-      <section aria-label="参考内容" className="prose-reading rounded-tile border border-line p-4"><LearningProse text={step.back ?? ""} /></section>
+    {content}
+    {step.flipped ?
       <fieldset disabled={locked} className="space-y-3"><legend className="text-sm text-text-2">这次回忆的情况（选择后再保存）</legend>
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">{cardGradeOptions.map(({ grade, label }) =>
-          <button key={grade} type="button" className={ui.secondary} aria-pressed={step.grade === grade} onClick={() => onSelectGrade?.(grade)}>{label}</button>)}</div>
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">{cardGradeOptions.map(({ grade, label }, index) =>
+          <button key={grade} type="button" className={ui.secondary} aria-pressed={step.grade === grade} aria-keyshortcuts={String(index + 1)} onClick={() => onSelectGrade?.(grade)}>{label}</button>)}</div>
       </fieldset>
-    </> : <p className="text-sm text-text-2">先在心里回忆，再翻面核对。</p>}
+    : null}
   </div>;
 }
 

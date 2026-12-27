@@ -54,6 +54,12 @@ describe("login return destinations", () => {
     expect(loginUrl.pathname).toBe("/login");
     expect(safeAuthReturnPath(loginUrl.searchParams.get("returnTo"))).toBe(path);
   });
+  it("shows the login form in the requested workspace language", () => {
+    const path = "/opening/agent?lang=en#question";
+    const url = new URL(loginHrefForReturn(path), "https://study.example");
+    expect(url.searchParams.get("lang")).toBe("en");
+    expect(url.searchParams.get("returnTo")).toBe(path);
+  });
   it("rejects external, ambiguous, malformed, and login-loop destinations", () => {
     for (const value of [null, [], "https://evil.example", "//evil.example", "/\\evil.example", "/%5cevil.example", "/%2f%2fevil.example", "/..//evil.example", "/%0a/evil.example", "/%", "/login", "/register?returnTo=/learn"]) {
       expect(safeAuthReturnPath(value), String(value)).toBeNull();

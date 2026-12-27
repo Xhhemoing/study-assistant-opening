@@ -44,8 +44,7 @@ export function isOpeningRelease(
 
 
 /**
- * Demo/mock study surfaces (createMockProvider seeds) are never available in
- * production runtime. Isolation must not depend only on OPENING_RELEASE.
+ * Seeded demo data is unavailable in production, independently of OPENING_RELEASE.
  */
 export function allowsDemoStudyData(
   env: NodeJS.ProcessEnv = process.env,

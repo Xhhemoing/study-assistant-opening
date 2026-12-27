@@ -16,7 +16,7 @@ test("compact mobile navigation and settings retain every destination and predic
   await account.click();
   const more = page.getByRole("dialog").filter({ has: page.getByRole("navigation", { name: "学习工具与账户", exact: true }) });
   await expect(more).toBeVisible();
-  for (const [label, href] of [[/^学习安排/, "/opening/settings/learning"], [/^设置$/, "/opening/settings"], [/^导出$/, "/opening/settings/export"], [/^全部对话$/, "/opening/assistant"]] as const) {
+  for (const [label, href] of [[/^学习安排/, "/opening/settings/learning"], [/^设置$/, "/opening/settings"], [/^导出$/, "/opening/settings/export"], [/^全部对话$/, "/opening/agent"]] as const) {
     await expect(more.getByRole("link", { name: label })).toHaveAttribute("href", href);
   }
   await expect(more.getByRole("link", { name: "连接", exact: true })).toHaveCount(0);

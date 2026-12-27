@@ -9,13 +9,15 @@ import { GET as me } from "../../../apps/web/src/app/api/auth/me/route";
 import { POST as begin } from "../../../apps/web/src/app/api/opening/sources/route";
 import { createAuthRuntime } from "../../../apps/web/src/features/auth/service";
 import { setAuthRuntimeForTests } from "../../../apps/web/src/server/runtime";
-import { AuthGate } from "../../../apps/web/src/features/auth/auth-gate";
+import { OpeningShellSession } from "../../../apps/web/src/features/opening/shell/opening-shell-session";
+import { loadOpeningShellBootstrap } from "../../../apps/web/src/features/opening/shell/load-shell-bootstrap";
 import { getVerifiedSessionNamespace } from "../../../apps/web/src/features/auth/session-identity";
 import { createOpeningApi } from "../../../apps/web/src/features/opening/client/api";
 import { createUploadClient } from "../../../apps/web/src/features/opening/inbox/upload-client";
 import { createUploadQueue } from "../../../apps/web/src/features/opening/inbox/upload-queue";
 
-const { router } = vi.hoisted(() => ({ router: { replace: vi.fn() } }));
+const { router, requestHeaders } = vi.hoisted(() => ({ router: { replace: vi.fn() }, requestHeaders: vi.fn() }));
+vi.mock("next/headers", () => ({ headers: requestHeaders }));
 vi.mock("next/navigation", () => ({ useRouter: () => router }));
 const databaseUrl = process.env.DATABASE_URL!;
 const sql = createSqlClient(databaseUrl);
@@ -65,9 +67,13 @@ afterAll(async () => {
   }
 });
 
-it("binds real AuthGate A selection and rejects a B cookie at real begin before body consumption", async () => {
+it("binds the signed-in shell selection for A and rejects a B cookie at real begin before body consumption", async () => {
   const [a, b] = accounts;
   if (!a || !b) throw new Error("real registration did not finish");
+  requestHeaders.mockResolvedValue(new Headers({ cookie: a.cookie }));
+  const shell = await loadOpeningShellBootstrap();
+  if (shell.kind !== "ready") throw new Error("real opening bootstrap failed");
+  expect(shell.identity).toEqual(a.identity);
   let cookie = a.cookie;
   let delivered: Request | undefined;
   let response: Response | undefined;
@@ -75,7 +81,7 @@ it("binds real AuthGate A selection and rejects a B cookie at real begin before 
     const path = typeof input === "string" ? input : input instanceof URL ? input.pathname : new URL(input.url).pathname;
     if (path === "/api/auth/me") return me(new Request("http://localhost/api/auth/me", { ...init, headers: { cookie } }));
     if (path !== "/api/opening/sources" || init?.method !== "POST") throw new Error(`unexpected app request: ${path}`);
-    // /me verified A; only the actual authenticated begin is delivered with B's cookie.
+    // Both /me and the layout verified A; only the actual authenticated begin is delivered with B's cookie.
     cookie = b.cookie;
     const headers = new Headers(init.headers);
     headers.set("cookie", cookie);
@@ -89,34 +95,16 @@ it("binds real AuthGate A selection and rejects a B cookie at real begin before 
   vi.stubGlobal("document", dom.window.document);
   vi.stubGlobal("navigator", dom.window.navigator);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  let verified!: () => void;
-  const gateVerified = new Promise<void>(resolve => { verified = resolve; });
-  const gateFetch: typeof fetch = async (input, init) => {
-    const response = await transport(input, init);
-    if (input === "/api/auth/me" && response.ok) {
-      // Publication happens inside the actual AuthGate after its response.json().
-      const decode = response.json.bind(response);
-      response.json = async () => { const body: unknown = await decode(); verified(); return body; };
-    }
-    return response;
-  };
-  vi.stubGlobal("fetch", gateFetch);
+  vi.stubGlobal("fetch", transport);
   Object.defineProperty(dom.window, "fetch", { configurable: true, get: () => globalThis.fetch, set: value => { globalThis.fetch = value; } });
   root = createRoot(document.getElementById("root")!);
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const gateDeadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error("AuthGate /me did not finish")), 5000);
-  });
-  try {
-    await act(async () => {
-      root!.render(createElement(AuthGate, null, createElement("span", { "data-upload-ready": true }, "ready")));
-    });
-    await act(async () => { await Promise.race([gateVerified, gateDeadline]); });
-  } finally { if (timer) clearTimeout(timer); }
+  await act(async () => root!.render(createElement(OpeningShellSession, {
+    identity: shell.identity, capabilities: shell.capabilities, children: createElement("span", { "data-upload-ready": true }, "ready"),
+  })));
   expect(document.querySelector("[data-upload-ready]")?.textContent).toBe("ready");
   expect(getVerifiedSessionNamespace()).toBe(JSON.stringify([a.identity.id, a.identity.workspaceId]));
-  console.info("UR02 boundary: actual AuthGate opened child as A");
-  const api = createOpeningApi(transport);
+  console.info("UR02 boundary: verified shell opened child as A");
+  const api = createOpeningApi(window.fetch);
   const client = createUploadClient({ begin: api.beginUpload, complete: api.completeUpload, put: async () => { throw new Error("negative boundary must not upload any bytes"); } });
   const file = { name: "a-private.pdf", type: "application/pdf", bytes: new Uint8Array([37, 80, 68, 70, 45, 49, 46, 55]) };
   const queue = createUploadQueue(client, [file]);

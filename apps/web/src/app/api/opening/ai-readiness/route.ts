@@ -70,15 +70,17 @@ async function buildItems(
 
   let workerOk = true;
   let workerUnknown = false;
+  let delayedMaterials = 0;
   let workerDetail = "worker 积压正常";
   try {
     const backlog = await readOpeningWorkerBacklog(sql);
+    delayedMaterials = backlog.delayed_materials;
     const stalePending = backlog.stale_pending;
     const staleQueued = backlog.stale_queued;
     const failedOutbox = backlog.failed_outbox;
     workerOk = stalePending === 0 && staleQueued === 0 && failedOutbox === 0;
     workerDetail = workerOk
-      ? "worker 积压正常"
+      ? "文字辅导队列正常"
       : `有积压：超时 outbox ${stalePending}，超时 queued ${staleQueued}，失败 outbox ${failedOutbox}`;
   } catch {
     workerOk = false;
@@ -103,6 +105,7 @@ async function buildItems(
     parserOcrReady: ocrItem.ok,
     workerOk,
     workerDetail,
+    delayedMaterials,
     availableModelCount: available.length,
   }).map(item => {
     if (item.key === "parser_ocr") return ocrItem;

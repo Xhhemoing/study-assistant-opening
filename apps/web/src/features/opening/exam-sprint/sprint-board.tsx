@@ -182,7 +182,7 @@ function SprintBoardContent({ courseId, courseTitle, api: suppliedApi }: Props) 
                 catch (reason) { setError(userFacingMessage(reason, "取消预览失败，请重试。")); }
               } }}>取消预览</button></div>
             </div> : null}
-            <Link className={ui.quiet} href="/opening/settings/planning">时间与完整学习安排</Link>
+            <Link className={ui.quiet} href="/opening/settings/learning?planning=1#planning">时间与完整学习安排</Link>
           </div> : null}
         </section>
         <SprintPaperReviewPanel courseId={courseId} />

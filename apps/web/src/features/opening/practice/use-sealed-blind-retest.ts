@@ -1,33 +1,32 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import type { BlindClientProblemView, StudyBoundary, VariantFamily } from "@aistudy/domain";
+import { useRef, useState } from "react";
+import type { StudyBoundary, VariantFamily } from "@aistudy/domain";
+import { z } from "zod";
 import type { SealedSubmitCommand, SealedSubmitOutcome } from "./study-template-shell";
-import { workbenchUrl } from "./workbench-identity";
+import { retestDiscipline, workbenchUrl, type DueBlindSlot } from "./workbench-identity";
 
-export type DueBlindSlot = Readonly<{
-  family: VariantFamily;
-  problemId: string;
-  dueAt: number;
-}>;
+const issuedSchema = z.object({
+  status: z.literal("ready"),
+  reservationToken: z.string().min(1),
+  problem: z.object({
+    family: z.string(),
+    itemId: z.string().min(1),
+    promptBlocks: z.array(z.discriminatedUnion("kind", [
+      z.object({ kind: z.literal("text"), text: z.string() }),
+      z.object({ kind: z.literal("math"), latex: z.string() }),
+      z.object({ kind: z.literal("table"), headers: z.array(z.string()), rows: z.array(z.array(z.string())) }),
+    ])).min(1),
+  }),
+});
+const resultSchema = z.object({
+  kind: z.enum(["committed", "retry_same", "rejected"]),
+  messageZh: z.string().min(1),
+});
 
-const KNOWN_FAMILIES: ReadonlySet<string> = new Set<VariantFamily>([
-  "lhopital",
-  "substitution",
-  "improper",
-  "page_bits",
-  "list_unlink",
-  "pv",
-]);
-
-function matchesDiscipline(family: VariantFamily, discipline: "math1" | "cs408"): boolean {
-  const isCs408 = family === "page_bits" || family === "list_unlink" || family === "pv";
-  return discipline === "cs408" ? isCs408 : !isCs408;
-}
-
-function formatPromptBlocks(problem: BlindClientProblemView): string {
+function formatPromptBlocks(problem: z.infer<typeof issuedSchema>["problem"]): string {
   return problem.promptBlocks
-    .map((b) => (b.kind === "text" ? b.text : b.kind === "math" ? b.latex : b.rows.map((r) => r.join(" | ")).join("\n")))
+    .map((b) => (b.kind === "text" ? b.text : b.kind === "math" ? b.latex : [b.headers, ...b.rows].map((r) => r.join(" | ")).join("\n")))
     .join("\n");
 }
 
@@ -46,145 +45,72 @@ function parseSubmittedAnswer(family: VariantFamily, raw: unknown): unknown {
   return text;
 }
 
-export function useSealedBlindRetest(input: {
-  discipline: "math1" | "cs408";
-  scope: string;
-  externalBoundary?: StudyBoundary;
-  initialE2?: number;
-}) {
-  const [dueSlots, setDueSlots] = useState<readonly DueBlindSlot[]>([]);
-  const [sealedSession, setSealedSession] = useState<{
-    family: VariantFamily;
-    problemId: string;
-    reservationToken: string;
-    problem: BlindClientProblemView;
-    epoch: number;
+export function useSealedBlindRetest() {
+  const [session, setSession] = useState<{
+    slot: DueBlindSlot;
+    issued: z.infer<typeof issuedSchema>;
   } | null>(null);
-  const [e2Bonus, setE2Bonus] = useState(0);
-  const [bannerZh, setBannerZh] = useState<string | null>(null);
+  const [revision, setRevision] = useState(0);
+  const [message, setMessage] = useState("");
+  const [opening, setOpening] = useState(false);
+  const issuing = useRef(false);
 
-  useEffect(() => {
-    if (input.externalBoundary && input.externalBoundary.kind !== "open") return;
-    let cancelled = false;
-    void (async () => {
-      try {
-        const res = await fetch(workbenchUrl("ledger"), { cache: "no-store" });
-        if (!res.ok || cancelled) return;
-        const data = (await res.json()) as { dueRetests?: Array<{ problemId: string; dueAt: number }> };
-        if (cancelled) return;
-        const parsed: DueBlindSlot[] = [];
-        for (const item of data.dueRetests ?? []) {
-          const idx = item.problemId.indexOf(":");
-          if (idx <= 0) continue;
-          const fam = item.problemId.slice(0, idx);
-          const pid = item.problemId.slice(idx + 1);
-          if (KNOWN_FAMILIES.has(fam) && pid && matchesDiscipline(fam as VariantFamily, input.discipline)) {
-            parsed.push({ family: fam as VariantFamily, problemId: pid, dueAt: item.dueAt });
-          }
-        }
-        setDueSlots(parsed);
-      } catch {
-        // Ignore offline/unmocked fetch in isolated unit tests
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [input.discipline, input.externalBoundary]);
-
-  const startBlindRetest = useCallback(
-    async (slot: DueBlindSlot) => {
-      setBannerZh(null);
-      try {
-        const res = await fetch(workbenchUrl("blind-variant"), {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "issue", family: slot.family, problemId: slot.problemId }),
-        });
-        const json = (await res.json()) as {
-          status?: string;
-          reservationToken?: string;
-          problem?: BlindClientProblemView;
-          messageZh?: string;
-        };
-        if (!res.ok || json.status !== "ready" || !json.reservationToken || !json.problem) {
-          setBannerZh(json.messageZh ?? "当前暂不满足 48 小时闭卷复测条件。");
-          return;
-        }
-        setSealedSession((prev) => ({
-          family: slot.family,
-          problemId: slot.problemId,
-          reservationToken: json.reservationToken!,
-          problem: json.problem!,
-          epoch: (prev?.epoch ?? 1) + 1,
-        }));
-      } catch {
-        setBannerZh("网络异常，未能开启 48 小时闭卷复测。");
-      }
-    },
-    [],
-  );
-
-  const submitSealed = useCallback(
-    async (cmd: SealedSubmitCommand): Promise<SealedSubmitOutcome> => {
-      if (!sealedSession) {
-        return { kind: "rejected", messageZh: "闭卷会话已失效，请重新发起复测。" };
-      }
+  async function start(slot: DueBlindSlot) {
+    if (issuing.current || session) return;
+    issuing.current = true;
+    setOpening(true);
+    setMessage("");
+    try {
       const res = await fetch(workbenchUrl("blind-variant"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "submit",
-          family: sealedSession.family,
-          problemId: sealedSession.problemId,
-          itemId: cmd.itemId,
-          reservationToken: sealedSession.reservationToken,
-          mutationId: cmd.mutationId,
-          rawAnswer: parseSubmittedAnswer(sealedSession.family, cmd.draft.value),
-          assisted: false,
-        }),
+        body: JSON.stringify({ action: "issue", family: slot.family, problemId: slot.problemId }),
       });
-      const data = (await res.json()) as {
-        kind?: "committed" | "retry_same" | "rejected";
-        passed?: boolean;
-        messageZh?: string;
-      };
-      if (!res.ok && data.kind !== "rejected") {
-        return { kind: "retry_same", messageZh: data.messageZh ?? "网络未确认提交结果，可按原锁定答案重试。" };
+      const raw = await res.json();
+      const issued = issuedSchema.safeParse(raw);
+      if (!res.ok || !issued.success || issued.data.problem.family !== slot.family) {
+        setMessage(typeof raw?.messageZh === "string" ? raw.messageZh : "暂时无法开启这道复测题，请重新读取。");
+        return;
       }
-      const outcomeKind = data.kind === "committed" || data.kind === "rejected" ? data.kind : "retry_same";
-      if (outcomeKind === "committed") {
-        if (data.passed) setE2Bonus((n) => n + 1);
-        setDueSlots((prev) => prev.filter((s) => !(s.family === sealedSession.family && s.problemId === sealedSession.problemId)));
-        setBannerZh(data.messageZh ?? "本次 48 小时闭卷提交已确认。");
-        setSealedSession(null);
-      }
-      return { kind: outcomeKind, messageZh: data.messageZh ?? "已收到闭卷提交确认。" };
-    },
-    [sealedSession],
-  );
+      setSession({ slot, issued: issued.data });
+    } catch {
+      setMessage("网络异常，未能开启 48 小时闭卷复测。");
+    } finally {
+      issuing.current = false;
+      setOpening(false);
+    }
+  }
 
-  const activeBoundary: StudyBoundary =
-    input.externalBoundary && input.externalBoundary.kind !== "open"
-      ? input.externalBoundary
-      : sealedSession
-        ? {
-            kind: "sealed",
-            scope: input.scope,
-            epoch: sealedSession.epoch,
-            itemId: sealedSession.problem.itemId,
-            inputSchemaKey: "text.v1",
-            prompt: formatPromptBlocks(sealedSession.problem),
-          }
-        : input.externalBoundary ?? { kind: "open", scope: input.scope, epoch: 1 };
+  async function submit(cmd: SealedSubmitCommand): Promise<SealedSubmitOutcome> {
+    if (!session || cmd.itemId !== session.issued.problem.itemId) {
+      return { kind: "rejected", messageZh: "闭卷会话已失效，请重新发起复测。" };
+    }
+    const { family, problemId } = session.slot;
+    const res = await fetch(workbenchUrl("blind-variant"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "submit", family, problemId, itemId: cmd.itemId,
+        reservationToken: session.issued.reservationToken, mutationId: cmd.mutationId,
+        rawAnswer: parseSubmittedAnswer(family, cmd.draft.value), assisted: false,
+      }),
+    });
+    const result = resultSchema.safeParse(await res.json());
+    if (!result.success || (!res.ok && result.data.kind !== "rejected")) {
+      return { kind: "retry_same", messageZh: "网络未确认提交结果，可按原锁定答案重试。" };
+    }
+    if (result.data.kind === "committed") {
+      setMessage(result.data.messageZh);
+      setSession(null);
+      setRevision(count => count + 1);
+    }
+    return result.data;
+  }
 
-  return {
-    dueSlots,
-    activeBoundary,
-    isInternalSealed: Boolean(sealedSession),
-    e2Total: (input.initialE2 ?? 0) + e2Bonus,
-    settledBannerZh: bannerZh,
-    startBlindRetest,
-    submitSealed,
-  };
+  const boundary: StudyBoundary | null = session ? {
+    kind: "sealed", scope: "practice:" + retestDiscipline(session.slot.family),
+    epoch: revision + 1, itemId: session.issued.problem.itemId, inputSchemaKey: "text.v1",
+    prompt: formatPromptBlocks(session.issued.problem),
+  } : null;
+  return { boundary, family: session?.slot.family, revision, message, opening, start, submit, leave: () => setSession(null) };
 }

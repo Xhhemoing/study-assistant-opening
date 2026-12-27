@@ -48,6 +48,29 @@ describe("course study entry", () => {
     await openCourseStudy(client, options);
     expect(client.createTeachingActivity).toHaveBeenCalledWith(expect.objectContaining({ courseId, clientKey: `course-study:${courseId}:${activityId}`, createIntent: { source: "course", intentKind: "topic", courseId, afterActivityId: activityId } }));
   });
+  it("starts after the lesson named on Today even if another lesson was completed more recently", async () => {
+    const a = activity({ status: "completed" });
+    const b = activity({ id: taskId, status: "completed", updatedAt: "2026-11-23T00:00:00Z" });
+    const client = api([b, a]);
+    await openCourseStudy(client, { ...options, after: a.id });
+    expect(client.createTeachingActivity).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      clientKey: `course-study:${courseId}:${a.id}`, createIntent: expect.objectContaining({ afterActivityId: a.id }),
+    }));
+  });
+  it("only reopens the active continuation of the specified lesson", async () => {
+    const a = activity({ status: "completed" });
+    const next = activity({ id: taskId, clientKey: `course-study:${courseId}:${a.id}` });
+    const client = api([next, a]);
+    expect(await openCourseStudy(client, { ...options, after: a.id })).toEqual({ kind: "activity", activity: next });
+    expect(client.createTeachingActivity).not.toHaveBeenCalled();
+  });
+  it.each([[], [activity({ status: "completed", courseId: otherCourseId })], [activity()],
+    [activity({ status: "completed" }), activity({ id: taskId })],
+  ].map(rows => ({ rows })))("rejects a missing, foreign, unfinished or conflicting predecessor %# without creating", async ({ rows }) => {
+    const client = api(rows);
+    await expect(openCourseStudy(client, { ...options, after: activityId })).rejects.toThrow("返回课程");
+    expect(client.createTeachingActivity).not.toHaveBeenCalled();
+  });
   it("supports empty courses without a goal and scopes idempotency to the course", async () => {
     const a = buildCourseStudyInput(courseId, "线代", [], []);
     const b = buildCourseStudyInput(otherCourseId, "微积分", [], []);

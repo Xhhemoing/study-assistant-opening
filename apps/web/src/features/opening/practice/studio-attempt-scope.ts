@@ -1,4 +1,5 @@
 import "server-only";
+import { getDefaultWorkbenchLedgerStore } from "./workbench-ledger-service";
 
 export type LearnerClosedBookRecord = Readonly<{
   active: boolean;
@@ -8,20 +9,12 @@ export type LearnerClosedBookRecord = Readonly<{
 }>;
 
 const TTL_MS = 2 * 60 * 60 * 1000;
-const EXPOSED_TTL_MS = 24 * 60 * 60 * 1000;
 
 const activeExamByLearner = new Map<string, LearnerClosedBookRecord>();
-const exposedProblemsByLearner = new Map<string, Map<string, number>>();
 
 function pruneStale(now: number) {
   for (const [k, rec] of activeExamByLearner.entries()) {
     if (now - rec.updatedAt > TTL_MS) activeExamByLearner.delete(k);
-  }
-  for (const [k, probMap] of exposedProblemsByLearner.entries()) {
-    for (const [pid, ts] of probMap.entries()) {
-      if (now - ts > EXPOSED_TTL_MS) probMap.delete(pid);
-    }
-    if (probMap.size === 0) exposedProblemsByLearner.delete(k);
   }
 }
 
@@ -91,13 +84,7 @@ export function markProblemExposedForLearner(
   now = Date.now(),
 ): void {
   if (!problemId) return;
-  pruneStale(now);
-  let probMap = exposedProblemsByLearner.get(learnerKey);
-  if (!probMap) {
-    probMap = new Map<string, number>();
-    exposedProblemsByLearner.set(learnerKey, probMap);
-  }
-  probMap.set(problemId, now);
+  getDefaultWorkbenchLedgerStore().recordExposure(learnerKey, problemId, now);
 }
 
 export function isProblemExposedForLearner(
@@ -105,19 +92,10 @@ export function isProblemExposedForLearner(
   problemId?: string,
   now = Date.now(),
 ): boolean {
-  if (!problemId) return false;
-  const probMap = exposedProblemsByLearner.get(learnerKey);
-  if (!probMap) return false;
-  const ts = probMap.get(problemId);
-  if (typeof ts !== "number") return false;
-  if (now - ts > EXPOSED_TTL_MS) {
-    probMap.delete(problemId);
-    return false;
-  }
-  return true;
+  return Boolean(problemId && getDefaultWorkbenchLedgerStore().hasExposure(learnerKey, problemId, now));
 }
 
 export function clearLearnerAttemptScopeForTest(): void {
   activeExamByLearner.clear();
-  exposedProblemsByLearner.clear();
+  getDefaultWorkbenchLedgerStore().clearTestExposures?.();
 }

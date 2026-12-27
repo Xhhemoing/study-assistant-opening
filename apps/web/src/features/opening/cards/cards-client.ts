@@ -55,6 +55,7 @@ export type OpeningCreateCardInput = CreateCardRequest;
 export type OpeningGradeCardInput = {
   cardId: string;
   grade: ReviewGrade;
+  assisted?: boolean;
   idempotencyKey: string;
 };
 
@@ -113,6 +114,7 @@ export function createOpeningCardsClient(transport: FetchLike = fetch) {
           body: JSON.stringify({
             cardId: input.cardId,
             grade: input.grade,
+            assisted: input.assisted,
             idempotencyKey: input.idempotencyKey,
           }),
         },
@@ -138,8 +140,9 @@ export function resolveCardGradeIdentity(
   cardId: string,
   grade: ReviewGrade,
   createKey: () => string,
+  assisted = false,
 ): CardGradeIdentity {
-  const fingerprint = `${cardId}:${grade}`;
+  const fingerprint = `${cardId}:${grade}${assisted ? ":hinted" : ""}`;
   if (current && current.fingerprint === fingerprint) return current;
   return { fingerprint, key: createKey() };
 }

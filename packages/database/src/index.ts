@@ -55,6 +55,8 @@ export * from "./repositories/opening-source-chunks";
 export * from "./schema/opening-learning";
 export * from "./repositories/opening-learning";
 export * from "./repositories/opening-conversations";
+export * from "./repositories/opening-conversation-canvas";
+export * from "./repositories/opening-handout-retests";
 export * from "./repositories/opening-conversation-selection";
 export * from "./schema/opening-jobs";
 export * from "./schema/opening-budget";

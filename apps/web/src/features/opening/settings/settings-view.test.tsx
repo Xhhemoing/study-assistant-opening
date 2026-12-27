@@ -17,7 +17,7 @@ it("does not load workspace preferences from the appearance page", async () => {
   const fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher);
   const host = document.createElement("div"), root = createRoot(host);
   try {
-    await act(async () => root.render(<SettingsPage basePath="/opening/settings" />));
+    await act(async () => root.render(<SettingsPage />));
     expect(fetcher).not.toHaveBeenCalled();
   } finally { await act(async () => root.unmount()); vi.unstubAllGlobals(); }
 });

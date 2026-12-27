@@ -5,8 +5,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { OpeningApi } from "../client/api";
 import type { TodayResumeState } from "./today-read";
 
-const { openAssistant } = vi.hoisted(() => ({ openAssistant: vi.fn() }));
-vi.mock("../assistant/assistant-entry", async () => ({ ...await vi.importActual("../assistant/assistant-entry"), openAssistantDrawer: openAssistant }));
+const { openAssistant } = vi.hoisted(() => ({ openAssistant: vi.fn(() => true) }));
+vi.mock("../assistant/agent-intake", async () => ({ ...await vi.importActual("../assistant/agent-intake"), openAgentDraft: openAssistant }));
 vi.mock("./today-progress", () => ({ TodayProgress: () => <div aria-label="今天的进度"><a href="/opening/review">复习</a></div> }));
 vi.mock("./today-view", async () => {
   const actual = await vi.importActual<typeof import("./today-view")>("./today-view");
@@ -20,7 +20,7 @@ import { TodayDashboard } from "./today-dashboard";
 import { ReviewView } from "./review-view";
 
 const id = "11111111-1111-4111-8111-111111111111";
-const state: TodayResumeState = { kind: "ready", courses: { status: "ready", items: [{ id: "course", title: "线性代数", archivedAt: null }] }, pendingReviews: { count: 1, href: "/opening/suggestions" } };
+const state: TodayResumeState = { kind: "ready", courses: { status: "ready", items: [{ id: "course", title: "线性代数", archivedAt: null }] }, pendingReviews: { count: 1, href: "/opening/agent?panel=suggestions" } };
 const candidate = { id, status: "pending", sourceIds: [], version: 0, candidate: { kind: "task", title: "练习线性方程", minutes: 20, dueText: null } };
 const activity = { id, courseId: null as string | null, intentSummary: "线性代数第一节", status: "active", generateStatus: "queued", contentVersion: 0 };
 function makeApi() {
@@ -63,6 +63,58 @@ function visibleControls(host: HTMLElement) {
   });
 }
 
+it("offers exactly one first-course link after a confirmed empty read and never on a failed read", async () => {
+  const api = makeApi();
+  api.listTeachingActivities.mockResolvedValue([]);
+  const empty = await render(api, { state: { kind: "empty", courses: { status: "ready", items: [] } } });
+  expect(empty.querySelectorAll('[data-today-primary-cta="true"]')).toHaveLength(1);
+  expect(empty.querySelector('[data-today-primary-cta="true"][href="/opening/courses/new"]')?.textContent).toBe("添加第一门课");
+  expect(empty.querySelector('[data-today-practice-cta="true"][href="/opening/practice?import=1"]')?.textContent).toBe("直接贴题试练");
+  expect(empty.textContent).not.toContain("继续写作：");
+  for (const courses of [undefined, { status: "error" as const },
+    { status: "ready" as const, items: [{ id: "course", title: "归档课程", archivedAt: "2026-10-01T00:00:00Z" }] }]) {
+    const other = await render(api, { state: { kind: "empty", courses } });
+    expect(other.textContent).not.toContain("添加第一门课");
+  }
+  api.listTeachingActivities.mockRejectedValueOnce(new Error("offline"));
+  const failed = await render(api, { state: { kind: "empty", courses: { status: "ready", items: [] } } });
+  expect(failed.textContent).not.toContain("添加第一门课");
+  expect(failed.textContent).not.toContain("直接贴题试练");
+  expect(failed.textContent).toContain("暂时无法读取");
+});
+
+it("names the pending activity on the real card and keeps its saved conversation separate", async () => {
+  const host = await render(makeApi(), { state: { ...state, continueItem: { conversationId: id, title: "先前的对话", lastUserText: "先前的提问" } } });
+  const card = host.querySelector('[data-continue-card="true"]')!;
+  expect(card.textContent).toContain(activity.intentSummary);
+  expect(card.textContent).toContain("生成排队中");
+  expect(card.textContent).not.toContain("主讲内容已就绪");
+  expect(card.textContent).not.toContain("先前的提问");
+  expect(card.querySelector('[data-today-primary-cta="true"]')?.textContent).toBe("继续学习");
+  expect(card.querySelector(`a[href="/opening/agent?conversation=${id}"]`)?.textContent).toBe("自由对话");
+});
+
+it("updates a queued lesson when returning to Today without replacing the unsent question or accepting a late reply", async () => {
+  const api = makeApi();
+  const host = await render(api);
+  const input = host.querySelector<HTMLInputElement>('input[aria-label="向 AI 提问"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "先把这一步留着");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  let finish!: (rows: (typeof activity)[]) => void;
+  api.listTeachingActivities.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValue([{ ...activity, generateStatus: "needs_check", contentVersion: 2 }]);
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  await act(async () => { window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })); });
+  expect(host.textContent).toContain("生成结果待核对");
+  await act(async () => finish([activity]));
+  expect(host.textContent).not.toContain("生成排队中");
+  expect(host.querySelector('input[aria-label="向 AI 提问"]')).toBe(input);
+  expect(input.value).toBe("先把这一步留着");
+  expect(openAssistant).not.toHaveBeenCalled();
+});
+
 it("keeps one next action without mounting planning or suggestion requests on Today", async () => {
   const api = makeApi();
   const host = await render(api);
@@ -76,8 +128,8 @@ it("keeps one next action without mounting planning or suggestion requests on To
   expect(visibleControls(host)).toContain(main);
   host.dataset.focus = "false";
   expect(host.querySelector('a[href="/opening/review"]')).not.toBeNull();
-  expect(host.querySelector('a[href="/opening/settings/planning"]')).not.toBeNull();
-  expect(host.querySelector('nav[aria-label="今日其他安排"] a[href="/opening/suggestions"]')?.textContent).toBe("待审核建议");
+  expect(host.querySelector('a[href="/opening/settings/learning?planning=1#planning"]')).not.toBeNull();
+  expect(host.querySelector('nav[aria-label="今日其他安排"] a[href="/opening/agent?panel=suggestions"]')?.textContent).toBe("待审核建议");
 });
 
 it("shows every existing course and the full course destination within learning", async () => {
@@ -89,6 +141,42 @@ it("shows every existing course and the full course destination within learning"
   expect(courses?.querySelector('a[href="/opening/courses/course"]')?.textContent).toContain("线性代数");
   expect(courses?.querySelector('a[href="/opening/courses/old-course"]')?.textContent).toContain("已归档");
   expect(courses?.querySelector('a[href="/opening/courses"]')?.textContent).toBe("全部课程");
+});
+
+it("keeps a draft typed before course-free activities finish loading and offers one continuation", async () => {
+  const api = makeApi();
+  let finish!: (rows: (typeof activity)[]) => void;
+  api.listTeachingActivities.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+  const host = await render(api, { state: { kind: "empty", courses: { status: "ready", items: [] } } });
+  const input = host.querySelector<HTMLInputElement>('input[aria-label="向 AI 提问"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "保留这条问题");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(host.textContent).not.toContain("从第一门课程开始");
+  await act(async () => finish([activity]));
+  expect(host.querySelectorAll('[data-today-primary-cta="true"]')).toHaveLength(1);
+  expect(host.querySelector('input[aria-label="向 AI 提问"]')).toBe(input);
+  expect(input.value).toBe("保留这条问题");
+  expect(openAssistant).not.toHaveBeenCalled();
+});
+
+it("does not remove a started question if the pending activity read returns no rows", async () => {
+  const api = makeApi();
+  let finish!: (rows: (typeof activity)[]) => void;
+  api.listTeachingActivities.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+  const host = await render(api, { state: { kind: "empty", courses: { status: "ready", items: [] } } });
+  const input = host.querySelector<HTMLInputElement>('input[aria-label="向 AI 提问"]')!;
+  await act(async () => {
+    input.focus();
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "二次型的交叉项去哪了");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => finish([]));
+  expect(host.querySelector("input[aria-label='向 AI 提问']")).toBe(input);
+  expect(input.value).toBe("二次型的交叉项去哪了");
+  expect(host.querySelector('[data-today-practice-cta="true"]')).not.toBeNull();
+  expect(openAssistant).not.toHaveBeenCalled();
 });
 
 it.each([false, true])("offers a real AI draft input even with no courses (%s), without sending a model request", async noCourses => {
@@ -113,7 +201,7 @@ it.each([false, true])("offers a real AI draft input even with no courses (%s), 
   expect(openAssistant).not.toHaveBeenCalled();
   await act(async () => input!.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true })));
   await act(async () => form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
-  expect(openAssistant).toHaveBeenCalledExactlyOnceWith("/opening/assistant", "解释矩阵的秩");
+  expect(openAssistant).toHaveBeenCalledExactlyOnceWith({ text: "解释矩阵的秩" });
   expect(input!.value).toBe("");
 });
 

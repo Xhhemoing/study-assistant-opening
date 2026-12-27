@@ -8,6 +8,7 @@ import { recordLegacyApiRequest } from "./features/opening/legacy-api-observatio
 import { sprintCourseId } from "./features/opening/exam-sprint/sprint-course-route";
 
 const UNSAFE_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+const courseSummaryPath = /^\/opening\/courses\/[^/]+\/study\/summary$/;
 
 /** Legacy mock-backed experiences must not masquerade as official entries. */
 const LEGACY_OPENING_REDIRECTS: { test: (pathname: string) => boolean; target: (pathname: string) => string; permanent?: boolean }[] = [
@@ -16,14 +17,16 @@ const LEGACY_OPENING_REDIRECTS: { test: (pathname: string) => boolean; target: (
   { test: p => p === "/settings" || p.startsWith("/settings/"), target: p => `/opening${p}`, permanent: true },
   { test: p => p === "/search", target: () => "/opening/search", permanent: true },
   { test: p => p === "/ui-preview" || p.startsWith("/ui-preview/"), target: () => "/opening/today", permanent: true },
-  { test: (p) => p === "/learn", target: () => "/opening/today" },
+  { test: p => p === "/learn" || p === "/opening" || p === "/opening/start", target: () => "/opening/today" },
+  { test: p => p === "/opening/review/session", target: () => "/opening/review" },
+  { test: p => courseSummaryPath.test(p), target: p => p.slice(0, -"/study/summary".length) },
   {
     test: (p) => p === "/learn/review" || p.startsWith("/learn/review/"),
-    target: () => "/opening/cards",
+    target: () => "/opening/review",
   },
+  { test: p => p === "/learn/practice" || p.startsWith("/learn/practice/"), target: () => "/opening/practice" },
   {
     test: (p) =>
-      p === "/learn/practice" || p.startsWith("/learn/practice/") ||
       p === "/learn/goals" || p.startsWith("/learn/goals/") ||
       p === "/learn/exams" || p.startsWith("/learn/exams/") ||
       p === "/learn/marketplace" || p.startsWith("/learn/marketplace/"),
@@ -65,6 +68,16 @@ export function middleware(request: NextRequest) {
     // disabled. Preserve the raw request authority so host-only cookies survive.
     const target = new URL(request.url);
     target.pathname = legacyRule.target(pathname);
+    if (pathname === "/opening/review/session") {
+      if (!target.searchParams.has("tab")) target.searchParams.set("tab", "session");
+    } else if (target.pathname === "/opening/review") {
+      target.searchParams.set("tab", "cards");
+    } else if (courseSummaryPath.test(pathname)) {
+      target.searchParams.delete("section");
+      target.searchParams.delete("mode");
+      target.searchParams.set("tab", "records");
+      target.hash = "course-learning-records";
+    }
     return NextResponse.redirect(target, legacyRule.permanent ? 308 : 307);
   }
   if (!UNSAFE_METHODS.has(request.method)) {

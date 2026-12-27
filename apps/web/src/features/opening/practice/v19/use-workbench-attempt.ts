@@ -2,12 +2,15 @@
 
 import { useCallback, useRef, useState } from "react";
 import {
+  currentRetestHooks,
   enqueueRetestHookFromLookup,
   enqueueReviewFromWorkbench,
   hasActiveAssistLock,
+  markReviewedDraft,
   recordActiveAssistLock,
   recordMasteryResult,
   type PersistedDraftSnapshot,
+  type PersistedRetestHook,
   type WorkbenchLoopState,
 } from "../workbench-local-store";
 import type {
@@ -52,6 +55,8 @@ export type LoadProblemOptions = {
   problemId?: string;
   capturedText?: string;
   extraExcludeIds?: readonly string[];
+  // Carry the booking through a retry. Only a successful, still-current load may change it.
+  replaceRetest?: PersistedRetestHook;
   restoreSnapshot?: PersistedDraftSnapshot | null;
   preserveDraft?: boolean;
   preservePracticeCap?: boolean;
@@ -141,7 +146,8 @@ export function useWorkbenchAttempt({
       setLoadingProblem(true);
 
       const activeLock = opts.problemId ? hasActiveAssistLock(loopStateRef.current, opts.problemId) : null;
-      const shouldCapPractice = Boolean(opts.preservePracticeCap || activeLock);
+      const reviewed = opts.restoreSnapshot?.problemId === opts.problemId && opts.restoreSnapshot?.practiceOnly;
+      const shouldCapPractice = Boolean(opts.preservePracticeCap || activeLock || reviewed);
 
       const targetSubj = opts.subject ?? "math_lf1";
       const poolSize = targetSubj === "cs408_pages" || targetSubj === "cs408_tcp" ? 12 : 36;
@@ -164,6 +170,7 @@ export function useWorkbenchAttempt({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          learnerKey: learnerKeyRef.current ?? undefined,
           subject: opts.subject ?? "math_lf1",
           problemId: opts.problemId,
           capturedText: opts.capturedText,
@@ -203,6 +210,7 @@ export function useWorkbenchAttempt({
       const envLock = hasActiveAssistLock(loopStateRef.current, env.problemId);
       setVerifiedByRules(env.verifiedByRules);
       setFinding(null);
+      setLastErrorSignature(undefined);
       setCanEarnSolid(env.verifiedByRules && !shouldCapPractice && !envLock);
       setAssistKind(envLock?.assistKind ?? "none");
       setHintState({ unlockedLevel: 0, earliestNextUnlockAt: null, dwellMs: 0, hints: [] });
@@ -212,9 +220,24 @@ export function useWorkbenchAttempt({
       setPendingFollowUpProblemId(null);
       setCompanionFeedback(null);
       onHydrateDraft(env, opts.restoreSnapshot);
+      const booking = opts.replaceRetest;
+      if (booking) {
+        if (envLock || !env.verifiedByRules || env.subject !== booking.subject ||
+            opts.extraExcludeIds?.includes(env.problemId) || excludeProblemIds?.includes(env.problemId)) {
+          showToast("暂时没有合适的新题。这次作答不会结清原预约。");
+        } else {
+          commitLoopUpdate(prev => ({
+            ...prev,
+            retestHooks: currentRetestHooks(prev).map(h =>
+              h.id === booking.id && h.createdAt === booking.createdAt && !h.completedAt &&
+              h.followUpProblemId === booking.followUpProblemId ? { ...h, followUpProblemId: env.problemId } : h),
+          }));
+          showToast("原定的题已看过提示或批改，换一道同考点的题复测。");
+        }
+      }
       return env;
     },
-    [loopStateRef, onHydrateDraft, onSyncFocalIfRequested],
+    [loopStateRef, learnerKeyRef, onHydrateDraft, onSyncFocalIfRequested, commitLoopUpdate, showToast],
   );
 
   /** Persists a 24h anti-laundering ○ lock AND re-issues a server-capped sessionToken immediately (seals same-session & F5 laundering!). */
@@ -273,6 +296,7 @@ export function useWorkbenchAttempt({
       const submittedAt = Date.now();
       const submissionId = `sub_${submittedAt.toString(36)}`;
 
+      const draft = loopStateRef.current.draftSnapshot;
       try {
         const res = await fetchJsonWithTimeout<VerifyWorkbenchResponse>("/api/opening/practice/workbench/verify", {
           method: "POST",
@@ -281,6 +305,7 @@ export function useWorkbenchAttempt({
             sessionToken: problem.sessionToken,
             submissionId,
             learnerKey: learnerKeyRef.current ?? undefined,
+            preservePracticeCap: draft?.problemId === targetProblemId ? draft.practiceOnly : undefined,
             draftMode: args.ipadInkMode ? "ipad_ink" : args.draftMode,
             verifiedByRules,
             isOcrMetadataEdit: args.isOcrMetadataEdit ?? false,
@@ -310,25 +335,34 @@ export function useWorkbenchAttempt({
         setCanEarnSolid(data.canEarnSolidMastery);
         setFinding(data.finding);
 
-        if (data.finding.kind === "valid") {
-          onClearDraftDirty();
-          const earned = data.finding.mark;
-          const isDemoReveal = data.finding.devDetail.includes("sampleDemo=true");
+        const { finding, retest } = data;
+        if (finding.kind === "valid" || finding.kind === "first-error") {
+          if (finding.kind === "valid") onClearDraftDirty();
+          else setLastErrorSignature(finding.errorSignature);
+          const attemptedAt = data.submittedAtMs ?? submittedAt;
           commitLoopUpdate(prev => {
-            let next = recordMasteryResult(
-              prev,
-              targetProblemId,
-              targetSubject,
-              earned,
-              assistKind,
-              data.submittedAtMs ?? submittedAt,
-              fastForward48h,
-              submissionId,
-            );
-            if (isDemoReveal) {
-              next = recordActiveAssistLock(next, targetProblemId, "hint");
+            let next: WorkbenchLoopState = { ...prev, retestHooks: currentRetestHooks(prev) };
+            if (finding.kind === "valid") {
+              next = recordMasteryResult(
+                next, targetProblemId, targetSubject, finding.mark, assistKind,
+                attemptedAt, fastForward48h, submissionId,
+              );
+              if (finding.devDetail.includes("sampleDemo=true")) {
+                next = recordActiveAssistLock(next, targetProblemId, "hint");
+              }
             }
-            if (earned === "○") {
+            if (retest) {
+              next = enqueueRetestHookFromLookup(next, {
+                ...retest,
+                originalProblemId: targetProblemId,
+                subject: targetSubject,
+                nowMs: attemptedAt,
+                assistKind,
+                errorSignature: finding.kind === "first-error" ? finding.errorSignature : lastErrorSignature,
+              });
+            }
+            const helped = finding.kind === "first-error" || finding.mark === "○";
+            if (helped) {
               next = enqueueReviewFromWorkbench(next, {
                 problemId: targetProblemId,
                 subject: targetSubject,
@@ -337,19 +371,9 @@ export function useWorkbenchAttempt({
                 denominatorPretty: problem.mathPrompt?.denominatorPretty,
               });
             }
-            return { ...next, draftSnapshot: null };
+            next = markReviewedDraft(next, targetProblemId, helped ? attemptedAt : undefined);
+            return finding.kind === "valid" ? { ...next, draftSnapshot: null } : next;
           });
-        } else if (data.finding.kind === "first-error") {
-          setLastErrorSignature(data.finding.errorSignature);
-          commitLoopUpdate(prev =>
-            enqueueReviewFromWorkbench(prev, {
-              problemId: targetProblemId,
-              subject: targetSubject,
-              approachPoint: problem.mathPrompt?.approachPoint,
-              numeratorPretty: problem.mathPrompt?.numeratorPretty,
-              denominatorPretty: problem.mathPrompt?.denominatorPretty,
-            }),
-          );
         }
       } finally {
         if (opId === attemptOpIdRef.current && reqEpoch === problemEpochRef.current) {
@@ -361,8 +385,10 @@ export function useWorkbenchAttempt({
     [
       problem,
       learnerKeyRef,
+      loopStateRef,
       verifiedByRules,
       assistKind,
+      lastErrorSignature,
       fastForward48h,
       commitTokenSafely,
       onClearDraftDirty,
@@ -391,6 +417,7 @@ export function useWorkbenchAttempt({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             sessionToken: problem.sessionToken,
+            learnerKey: learnerKeyRef.current ?? undefined,
             voluntaryNoIdea,
             confirmFullSolution: confirmedFull,
           }),
@@ -419,7 +446,7 @@ export function useWorkbenchAttempt({
         }
       }
     },
-    [problem, commitTokenSafely, commitLoopUpdate],
+    [problem, learnerKeyRef, commitTokenSafely, commitLoopUpdate],
   );
 
   const handleConfirmPeel = useCallback(async () => {
@@ -435,7 +462,11 @@ export function useWorkbenchAttempt({
       const res = await fetchJsonWithTimeout<FormulaPeekResponse>("/api/opening/practice/workbench/hint", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "formula_peek", sessionToken: problem.sessionToken }),
+        body: JSON.stringify({
+          action: "formula_peek",
+          sessionToken: problem.sessionToken,
+          learnerKey: learnerKeyRef.current ?? undefined,
+        }),
       });
 
       if (opId !== attemptOpIdRef.current || reqEpoch !== problemEpochRef.current) return;
@@ -475,7 +506,7 @@ export function useWorkbenchAttempt({
         peelBusyRef.current = false;
       }
     }
-  }, [problem, showToast, commitTokenSafely, commitLoopUpdate, lastErrorSignature]);
+  }, [problem, learnerKeyRef, showToast, commitTokenSafely, commitLoopUpdate, lastErrorSignature]);
 
   const handleClosePeel = useCallback(() => {
     setCornerPeeling(false);

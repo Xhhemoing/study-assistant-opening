@@ -23,12 +23,8 @@ vi.mock("../assistant/ai-readiness", async () => {
 });
 vi.mock("../assistant/proposal-panel", () => ({ ProposalPanel: () => null }));
 vi.mock("../assistant/use-job-stream", () => ({ useJobStream: () => ({ reply: null, cancel() {} }) }));
-import { StartPage } from "./start-page";
-import { ConversationHistory } from "./conversation-history";
-import { assistantEntry } from "../assistant/assistant-entry";
-import { AssistantView } from "../assistant/assistant-view";
+import { AssistantView, assistantContextScope, type StartNewGuard } from "../assistant/assistant-view";
 import { ConversationCompanionProvider, ConversationSurface, OriginalConversationSlot } from "../assistant/conversation-companion";
-import { assistantContextScope } from "../assistant/assistant-view";
 import { createQuestionDraftStore } from "../assistant/question-drafts";
 
 const conversationId = "11111111-1111-4111-8111-111111111111";
@@ -37,7 +33,7 @@ let host: HTMLDivElement, root: Root, clearIdentity: () => void;
 let sessionSequence = 0;
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  sessionStorage.clear(); window.history.replaceState(null, "", "/opening/today");
+  sessionStorage.clear(); window.history.replaceState(null, "", "/opening/agent?context=none");
   clearIdentity = publishVerifiedSessionIdentity({ id: `student-${++sessionSequence}`, workspaceId: "workspace" });
   vi.stubGlobal("fetch", vi.fn(async () => Response.json({ count: 9 })));
   vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: false, addEventListener() {}, removeEventListener() {} })));
@@ -57,7 +53,7 @@ function apiFixture(pending = true) {
   } as unknown as OpeningApi;
 }
 async function edit(text: string) {
-  const input = host.querySelector<HTMLTextAreaElement>("textarea")!;
+  const input = host.querySelector<HTMLTextAreaElement>("[data-conversation-surface] textarea") ?? host.querySelector<HTMLTextAreaElement>("textarea")!;
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, text);
     input.dispatchEvent(new Event("input", { bubbles: true }));
@@ -65,31 +61,36 @@ async function edit(text: string) {
 }
 async function send() { await act(async () => host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }))); }
 
-it("reads only metadata for due suggestions and preserves one mounted conversation while the first answer is pending", async () => {
+function FreshSurface({ api }: { api: OpeningApi }) {
+  return <ConversationSurface api={api} startFresh
+    onConversationReady={id => window.history.replaceState(window.history.state, "", `/opening/agent?conversation=${encodeURIComponent(id)}`)} />;
+}
+
+it("keeps the original pending answer alive when switching to a fresh chat", async () => {
   const api = apiFixture();
-  await act(async () => root.render(<StartPage state={{ kind: "empty", courses: { status: "ready", items: [] } }} timeZone="Asia/Shanghai" api={api} />));
-  expect(fetch).toHaveBeenCalledExactlyOnceWith("/api/reviews/count", expect.objectContaining({ cache: "no-store" }));
-  expect(host.textContent).toContain("复习 9 项");
+  await act(async () => root.render(<ConversationCompanionProvider><FreshSurface api={api} /></ConversationCompanionProvider>));
   expect(api.createConversation).not.toHaveBeenCalled();
   const textarea = host.querySelector("textarea");
   await edit("为什么？"); await send();
   expect(api.createConversation).toHaveBeenCalledOnce(); expect(api.submitTurn).toHaveBeenCalledOnce();
-  expect(window.location.pathname).toBe("/opening/today"); expect(new URLSearchParams(window.location.search).get("conversation")).toBe(conversationId);
+  expect(window.location.pathname).toBe("/opening/agent"); expect(new URLSearchParams(window.location.search).get("conversation")).toBe(conversationId);
   expect(host.querySelector("textarea")).toBe(textarea);
   expect(host.querySelector('[aria-label="停止回答"]')).not.toBeNull();
   await send(); expect(api.submitTurn).toHaveBeenCalledOnce();
   await act(async () => host.querySelector<HTMLAnchorElement>('[aria-label="新对话"]')!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, metaKey: true })));
   expect(host.querySelector("textarea")).toBe(textarea); expect(host.querySelector('[aria-label="停止回答"]')).not.toBeNull();
   await act(async () => host.querySelector<HTMLAnchorElement>('[aria-label="新对话"]')!.click());
-  expect(window.location.pathname + window.location.search).toBe("/opening/assistant?context=none");
-  expect(host.textContent).toContain("你好，今天想学什么？"); expect(host.textContent).not.toContain("为什么？");
-  expect(host.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("");
+  expect(window.location.pathname + window.location.search).toBe("/opening/agent?context=none");
+  await act(async () => root.render(<ConversationCompanionProvider><ConversationSurface api={api} startFresh /></ConversationCompanionProvider>));
+  expect(host.querySelector("[data-conversation-surface]")?.textContent).not.toContain("为什么？");
+  expect(host.querySelector<HTMLTextAreaElement>("[data-conversation-surface] textarea")?.value).toBe("");
+  expect(host.querySelector("[data-conversation-parking] textarea")).toBe(textarea);
   expect(api.cancelJob).not.toHaveBeenCalled(); expect(api.createConversation).toHaveBeenCalledOnce();
 });
 
 it("restores a follow-up draft under the created conversation after refresh", async () => {
   const api = apiFixture(false);
-  await act(async () => root.render(<StartPage state={{ kind: "empty" }} timeZone="Asia/Shanghai" api={api} />));
+  await act(async () => root.render(<FreshSurface api={api} />));
   await edit("为什么？"); await send();
   await edit("保留我正在写的追问");
   await act(async () => root.render(<AssistantView api={api} initialConversationId={conversationId} />));
@@ -111,7 +112,7 @@ it("restores an empty saved conversation before any failed turn has been observe
 it("publishes a created conversation before a failed send so refresh preserves the unsent question", async () => {
   const api = apiFixture(false);
   vi.mocked(api.submitTurn).mockRejectedValueOnce(new Error("发送未确认"));
-  await act(async () => root.render(<StartPage state={{ kind: "empty" }} timeZone="Asia/Shanghai" api={api} />));
+  await act(async () => root.render(<FreshSurface api={api} />));
   await edit("失败也保留这道题"); await send();
   expect(new URLSearchParams(window.location.search).get("conversation")).toBe(conversationId);
   expect(host.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("失败也保留这道题");
@@ -124,22 +125,16 @@ it("does not let a late conversation creation remove the next start session's dr
   const api = apiFixture(false);
   let finishCreate!: (value: Awaited<ReturnType<OpeningApi["createConversation"]>>) => void;
   vi.mocked(api.createConversation).mockReturnValueOnce(new Promise(resolve => { finishCreate = resolve; }));
-  await act(async () => root.render(<StartPage state={{ kind: "empty" }} timeZone="Asia/Shanghai" api={api} />));
+  await act(async () => root.render(<ConversationCompanionProvider><FreshSurface api={api} /></ConversationCompanionProvider>));
   await edit("上一条正在提交的问题"); await send();
   await act(async () => host.querySelector<HTMLAnchorElement>('[aria-label="新对话"]')!.click());
   await edit("新对话的未发送草稿");
   await act(async () => finishCreate({ id: conversationId, title: "上一条", courseId: null }));
-  expect(window.location.pathname + window.location.search).toBe("/opening/assistant?context=none");
-  expect(host.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("新对话的未发送草稿");
-  await act(async () => root.render(<StartPage key="refresh" state={{ kind: "empty" }} timeZone="Asia/Shanghai" api={api} />));
+  expect(window.location.pathname + window.location.search).toBe("/opening/agent?context=none");
+  expect(host.querySelector<HTMLTextAreaElement>("[data-conversation-surface] textarea")?.value).toBe("新对话的未发送草稿");
+  await act(async () => root.render(<FreshSurface key="refresh" api={api} />));
   expect(host.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("新对话的未发送草稿");
   expect(api.createConversation).toHaveBeenCalledOnce(); expect(api.submitTurn).toHaveBeenCalledOnce();
-});
-
-it.each([{ count: -1 }, { count: "9" }, { count: 1.5 }])("does not invent a due count from invalid metadata %j", async body => {
-  vi.mocked(fetch).mockResolvedValueOnce(Response.json(body));
-  await act(async () => root.render(<StartPage state={{ kind: "empty" }} timeZone="Asia/Shanghai" api={apiFixture()} />));
-  expect(host.textContent).toContain("部分学习记录暂时无法读取"); expect(host.textContent).not.toMatch(/复习 [0-9]+ 项/);
 });
 
 it("keeps the same pending chat DOM, draft and request when navigating to an object's slot and back", async () => {
@@ -148,7 +143,7 @@ it("keeps the same pending chat DOM, draft and request when navigating to an obj
     return <ConversationCompanionProvider>{page === "object"
       ? <section><h1>另一门课程的内容</h1><OriginalConversationSlot conversationId={conversationId} /></section>
       : page === "conversation" ? <ConversationSurface api={api} initialConversationId={conversationId} />
-        : <StartPage state={{ kind: "empty" }} timeZone="Asia/Shanghai" api={api} />}</ConversationCompanionProvider>;
+        : <FreshSurface api={api} />}</ConversationCompanionProvider>;
   }
   await act(async () => root.render(<Route page="start" />));
   const original = host.querySelector<HTMLTextAreaElement>("textarea")!;
@@ -159,7 +154,7 @@ it("keeps the same pending chat DOM, draft and request when navigating to an obj
   expect(host.querySelectorAll("h1")).toHaveLength(1);
   expect(api.listSources).toHaveBeenCalledOnce(); expect(api.createConversation).toHaveBeenCalledOnce(); expect(api.submitTurn).toHaveBeenCalledOnce();
   expect(host.querySelector('[aria-label="停止回答"]')).not.toBeNull();
-  await act(async () => { window.history.replaceState(null, "", `/opening/today?conversation=${conversationId}`); root.render(<Route page="conversation" />); });
+  await act(async () => { window.history.replaceState(null, "", `/opening/agent?conversation=${conversationId}`); root.render(<Route page="conversation" />); });
   expect(host.querySelector("textarea")).toBe(original); expect(api.listSources).toHaveBeenCalledOnce();
   expect(api.cancelJob).not.toHaveBeenCalled();
 });
@@ -195,7 +190,7 @@ it("promotes a late created id into one original chat without enabling a duplica
   let finishCreate!: (value: Awaited<ReturnType<OpeningApi["createConversation"]>>) => void;
   vi.mocked(api.createConversation).mockReturnValueOnce(new Promise(resolve => { finishCreate = resolve; }));
   function Route({ known }: { known: boolean }) {
-    return <ConversationCompanionProvider>{known ? <ConversationSurface api={api} initialConversationId={conversationId} /> : <StartPage state={{ kind: "empty" }} timeZone="Asia/Shanghai" api={api} />}</ConversationCompanionProvider>;
+    return <ConversationCompanionProvider>{known ? <ConversationSurface api={api} initialConversationId={conversationId} /> : <FreshSurface api={api} />}</ConversationCompanionProvider>;
   }
   await act(async () => root.render(<Route known={false} />));
   const original = host.querySelector("textarea"); await edit("原始提交的问题"); await send();
@@ -254,18 +249,18 @@ it("keeps the new start draft in storage when a parked first creation and its mi
   const api = apiFixture(false);
   let finishCreate!: (value: Awaited<ReturnType<OpeningApi["createConversation"]>>) => void;
   vi.mocked(api.createConversation).mockReturnValueOnce(new Promise(resolve => { finishCreate = resolve; }));
-  await act(async () => root.render(<ConversationCompanionProvider><StartPage state={{ kind: "empty" }} timeZone="Asia/Shanghai" api={api} /></ConversationCompanionProvider>));
+  await act(async () => root.render(<ConversationCompanionProvider><FreshSurface api={api} /></ConversationCompanionProvider>));
   await edit("先前正在保存的问题"); await send();
   await act(async () => host.querySelector<HTMLAnchorElement>('[aria-label="新对话"]')!.click());
   expect(host.querySelector<HTMLTextAreaElement>('[data-conversation-surface] textarea')?.value).toBe("");
-  await edit("新开始页的独立草稿");
+  await edit("新对话的独立草稿");
   await act(async () => finishCreate({ id: conversationId, title: "先前的问题", courseId: null }));
-  expect(window.location.pathname + window.location.search).toBe("/opening/assistant?context=none");
-  expect(host.querySelector<HTMLTextAreaElement>('[data-conversation-surface] textarea')?.value).toBe("新开始页的独立草稿");
-  expect(createQuestionDraftStore().read(`${assistantContextScope()}:::::`)).toBe("新开始页的独立草稿");
-  expect(Object.values(sessionStorage).some(value => String(value).includes("新开始页的独立草稿"))).toBe(true);
-  await act(async () => root.render(<StartPage state={{ kind: "empty" }} timeZone="Asia/Shanghai" api={api} />));
-  expect(host.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("新开始页的独立草稿");
+  expect(window.location.pathname + window.location.search).toBe("/opening/agent?context=none");
+  expect(host.querySelector<HTMLTextAreaElement>('[data-conversation-surface] textarea')?.value).toBe("新对话的独立草稿");
+  expect(createQuestionDraftStore().read(`${assistantContextScope()}:::::`)).toBe("新对话的独立草稿");
+  expect(Object.values(sessionStorage).some(value => String(value).includes("新对话的独立草稿"))).toBe(true);
+  await act(async () => root.render(<FreshSurface api={api} />));
+  expect(host.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("新对话的独立草稿");
   expect(api.submitTurn).toHaveBeenCalledOnce();
 });
 
@@ -314,7 +309,7 @@ it("starts an independent chat from a saved identity and restores the old editor
   const oldInput = host.querySelector<HTMLTextAreaElement>('[data-conversation-surface] textarea')!;
   await edit("原会话尚未发送的追问");
   await act(async () => host.querySelector<HTMLAnchorElement>('[data-conversation-surface] [aria-label="新对话"]')!.click());
-  expect(window.location.pathname + window.location.search).toBe("/opening/assistant?context=none");
+  expect(window.location.pathname + window.location.search).toBe("/opening/agent?context=none");
   await act(async () => root.render(<Route fresh />));
   const freshInput = host.querySelector<HTMLTextAreaElement>('[data-conversation-surface] textarea')!;
   expect(freshInput).not.toBe(oldInput); expect(freshInput.value).toBe("");
@@ -343,7 +338,7 @@ it("parks a saved in-flight answer when starting a fresh chat and resumes that s
   const oldInput = host.querySelector<HTMLTextAreaElement>('[data-conversation-surface] textarea')!;
   expect(oldInput.disabled).toBe(true);
   await act(async () => host.querySelector<HTMLAnchorElement>('[data-conversation-surface] [aria-label="新对话"]')!.click());
-  expect(window.location.pathname + window.location.search).toBe("/opening/assistant?context=none");
+  expect(window.location.pathname + window.location.search).toBe("/opening/agent?context=none");
   await act(async () => root.render(<Route fresh />));
   expect(host.querySelector('[data-conversation-parking] textarea')).toBe(oldInput);
   expect(host.querySelector('[data-conversation-parking] [aria-label="停止回答"]')).not.toBeNull();
@@ -358,14 +353,14 @@ it("parks a saved in-flight answer when starting a fresh chat and resumes that s
 it("uses the explicit fresh route after a start chat is promoted to a saved identity", async () => {
   const api = apiFixture(false);
   function Route({ fresh = false }: { fresh?: boolean }) {
-    return <ConversationCompanionProvider>{fresh ? <ConversationSurface api={api} startFresh /> : <StartPage state={{ kind: "empty" }} timeZone="Asia/Shanghai" api={api} />}</ConversationCompanionProvider>;
+    return <ConversationCompanionProvider>{fresh ? <ConversationSurface api={api} startFresh /> : <FreshSurface api={api} />}</ConversationCompanionProvider>;
   }
   await act(async () => root.render(<Route />));
   const oldInput = host.querySelector<HTMLTextAreaElement>('[data-conversation-surface] textarea')!;
   await edit("创建并保存这个问题"); await send(); await edit("保存后未发出的追问");
   expect(new URLSearchParams(window.location.search).get("conversation")).toBe(conversationId);
   await act(async () => host.querySelector<HTMLAnchorElement>('[data-conversation-surface] [aria-label="新对话"]')!.click());
-  expect(window.location.pathname + window.location.search).toBe("/opening/assistant?context=none");
+  expect(window.location.pathname + window.location.search).toBe("/opening/agent?context=none");
   await act(async () => root.render(<Route fresh />));
   expect(host.querySelector('[data-conversation-surface] textarea')).not.toBe(oldInput);
   expect(host.querySelector<HTMLTextAreaElement>('[data-conversation-surface] textarea')?.value).toBe("");
@@ -373,37 +368,24 @@ it("uses the explicit fresh route after a start chat is promoted to a saved iden
   expect(api.createConversation).toHaveBeenCalledOnce(); expect(api.submitTurn).toHaveBeenCalledOnce(); expect(api.cancelJob).not.toHaveBeenCalled();
 });
 
-it.each([{ rows: [] }, { rows: [{ id: conversationId, title: "已保存的对话", courseId: "55555555-5555-4555-8555-555555555555" }] }])("opens an explicit fresh session from conversation history regardless of existing courses: %j", async ({ rows }) => {
-  const api = { listConversations: vi.fn(async () => rows) } as unknown as OpeningApi;
-  await act(async () => root.render(<ConversationHistory api={api} />));
-  const actions = [...host.querySelectorAll<HTMLAnchorElement>("a")].filter(link => ["新对话", "开始提问"].includes(link.textContent ?? ""));
-  expect(actions.length).toBe(rows.length ? 1 : 2);
-  for (const link of actions) {
-    expect(link.getAttribute("href")).toBe("/opening/assistant?context=none");
-    const entry = assistantEntry(link.getAttribute("href")!);
-    expect(entry.fresh).toBe(true); expect(entry.conversation).toBeNull(); expect(entry.context).toBeUndefined();
-  }
-  await act(async () => actions[0]!.click());
-  expect(window.location.pathname + window.location.search).toBe("/opening/assistant?context=none");
-});
-
-it("keeps the pending reply guard active on unhosted bound agent sessions when clicking topbar 新对话", async () => {
+it("keeps the pending reply guard active on unhosted bound agent sessions when the topbar checks 新对话", async () => {
   const api = apiFixture(false);
   vi.mocked(api.submitTurn).mockReturnValue(new Promise(() => {}));
-  const onStartNew = vi.fn();
+  const onStartNewGuardChange = vi.fn<(guard: StartNewGuard | null) => void>();
   await act(async () => root.render(
     <AssistantView
       api={api}
       agent
       initialConversationId={conversationId}
       studyContext={{ courseId: "55555555-5555-4555-8555-555555555555" }}
-      onStartNew={onStartNew}
+      onStartNewGuardChange={onStartNewGuardChange}
     />,
   ));
   await edit("推导进行中的问题");
   await send();
-  const newChatLink = host.querySelector<HTMLAnchorElement>('[aria-label="新对话"]')!;
-  expect(newChatLink.getAttribute("aria-disabled")).toBe("true");
-  await act(async () => newChatLink.click());
-  expect(onStartNew).not.toHaveBeenCalled();
+  const guard = onStartNewGuardChange.mock.lastCall?.[0];
+  expect(guard?.blocked).toBe(true);
+  expect(guard?.isBlocked()).toBe(true);
+  expect(guard?.confirm()).toBe(false);
+  expect(api.cancelJob).not.toHaveBeenCalled();
 });

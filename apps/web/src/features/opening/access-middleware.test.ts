@@ -105,15 +105,20 @@ describe("opening same-origin middleware", () => {
     vi.stubEnv("OPENING_RELEASE", "1");
     const response = middleware(pageRequest(pathname));
     expect(response.status).toBe(307);
-    expect(response.headers.get("location")).toBe(`${publicBase}/opening/today`);
+    expect(response.headers.get("location")).toBe(`${publicBase}/opening/${pathname === "/learn/practice/x" ? "practice" : "today"}`);
   });
 
   it.each([
     ["/learn", "/opening/today"],
-    ["/learn/practice/mock-item", "/opening/today"],
+    ["/opening", "/opening/today"],
+    ["/opening/start?lang=en", "/opening/today?lang=en"],
+    ["/opening/review/session?tag=a&tag=b", "/opening/review?tag=a&tag=b&tab=session"],
+    ["/opening/review/session?tab=cards&deck=3", "/opening/review?tab=cards&deck=3"],
+    ["/opening/courses/course-1/study/summary?mode=sprint&section=study&activity=a", "/opening/courses/course-1?activity=a&tab=records#course-learning-records"],
+    ["/learn/practice/mock-item", "/opening/practice"],
     ["/learn/goals", "/opening/today"],
-    ["/learn/review", "/opening/cards"],
-    ["/learn/review/session", "/opening/cards"],
+    ["/learn/review", "/opening/review?tab=cards"],
+    ["/learn/review/session", "/opening/review?tab=cards"],
     ["/explore", "/opening/agent"],
     ["/explore/thread-1", "/opening/agent"],
     ["/preview", "/opening/today"],
@@ -131,8 +136,13 @@ describe("opening same-origin middleware", () => {
     for (const pathname of ["/learn/review", "/learn/review/session"]) {
       const response = middleware(pageRequest(pathname));
       expect(response.status).toBe(307);
-      expect(response.headers.get("location")).toBe(`${publicBase}/opening/cards`);
+      expect(response.headers.get("location")).toBe(`${publicBase}/opening/review?tab=cards`);
     }
+  });
+
+  it("keeps both filters and the requested deck on a legacy review bookmark", () => {
+    const response = middleware(pageRequest("/learn/review?tag=a&tag=b&tab=old&deck=3"));
+    expect(response.headers.get("location")).toBe(`${publicBase}/opening/review?tag=a&tag=b&tab=cards&deck=3`);
   });
 
   it("keeps retired mock URLs redirecting in development after their pages are removed", () => {

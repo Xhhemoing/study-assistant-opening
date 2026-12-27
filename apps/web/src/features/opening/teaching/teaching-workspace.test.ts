@@ -384,7 +384,7 @@ describe("TeachingWorkspace", () => {
       createElement(TeachingWorkspace, {
         activity: activityReady,
         clientInit: clientInit(),
-        assistantHref: "/opening/assistant?conversation=x",
+        assistantHref: "/opening/agent?conversation=x",
       }),
     );
     expect(html).toContain("data-teaching-workspace=\"true\"");

@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type SetStateActi
 import type { LearningAttempt, LearningAttemptCreateInput, LearningObservation, MatrixExerciseSpec, SourceRecord } from "@aistudy/contracts";
 import { createOpeningApi } from "../client/api";
 import { createOpeningLearningClient } from "../client/learning-client";
-import { AssistantView } from "../assistant/assistant-view";
+import { PracticeStudyBinding } from "../assistant/current-study-context";
 import { LearningEvidenceEligibilityDetails } from "./eligibility-details";
 import { AiGradingPhotoFields, isWorkSourceRejection } from "./ai-grading-photo";
 import { ObservationRevisionCard } from "./observation-revision-card";
@@ -23,7 +23,6 @@ import { collectSkillLabelOptions, findSkillLabelReuseHint } from "./skill-label
 import { MatrixExerciseForm } from "./matrix-exercise-form";
 import { assertPracticeAttempt, practiceScope, readPracticeDraft, readPracticeRecord, restoredPracticeAssistance, runPracticeRequest, usePracticeDraft, type PracticeContinuity, type PracticeDraftScopes, type PracticeFields, type PracticeStart } from "./practice-draft";
 import { userFacingMessage } from "../../../lib/user-facing-error";
-import { useOpeningCapabilities } from "../capabilities/capabilities-provider";
 import { StudySessionShell } from "../study-session/study-session-shell";
 import { photoPracticeView } from "../study-session/adapters/photo-practice";
 
@@ -93,8 +92,7 @@ function PracticeController(props: Props & ModeActions & { scope: string; scopes
 }
 
 function PracticeForm({ courseId, retest = null, skillLabels: skillLabelsProp, onRecorded, initialMode, initialMatrixKey, initialMatrixVariant, initialFocus, initialProblem, onAskAttempt, continuity, photoSession, onShowMatrix, onBackToManual }: Props & ModeActions & { continuity: PracticeContinuity }) {
-  const { studySessionV2 } = useOpeningCapabilities();
-  const usePhotoShell = Boolean(photoSession && initialProblem && studySessionV2);
+  const usePhotoShell = Boolean(photoSession && initialProblem);
   const answerForm = useRef<HTMLFormElement>(null);
   const client = useMemo(() => createOpeningLearningClient(), []);
   const diagnostics = useDiagnosticsEnabled();
@@ -125,8 +123,6 @@ function PracticeForm({ courseId, retest = null, skillLabels: skillLabelsProp, o
   const [pending, setPending] = useState(false);
   const pendingRef = useRef(false);
   const [error, setError] = useState("");
-  const [helpOpen, setHelpOpen] = useState(false);
-  const [helpOpenedOnce, setHelpOpenedOnce] = useState(false);
 
   useEffect(() => {
     if (skillLabelsProp) setSkillOptions(skillLabelsProp);
@@ -193,7 +189,7 @@ function PracticeForm({ courseId, retest = null, skillLabels: skillLabelsProp, o
     patch(current => ({ observationId: state.observation?.id ?? null, fields: {
       ...restoredPracticeAssistance(current.fields, state.deliveredAssistance),
     } }));
-    setHelpOpen(false); setHelpOpenedOnce(false); setRestored(false);
+    setRestored(false);
   }
 
   async function start(event?: FormEvent<HTMLFormElement>) {
@@ -256,7 +252,6 @@ function PracticeForm({ courseId, retest = null, skillLabels: skillLabelsProp, o
       setRecorded(current.observation);
       setAutoGrade(true);
       setAssistance(current.observation.assistance);
-      setHelpOpen(false); setHelpOpenedOnce(false);
       onRecorded();
     } catch (reason) {
       if (isWorkSourceRejection(reason) && readPracticeDraft(scope, null, draft.id)?.submission?.input.clientKey === submission.input.clientKey) {
@@ -297,8 +292,15 @@ function PracticeForm({ courseId, retest = null, skillLabels: skillLabelsProp, o
   }
 
   if (ready && onBackToManual) return <MatrixExerciseForm courseId={courseId} initialKey={initialMatrixKey} initialVariant={initialMatrixVariant} syncVariantInUrl={initialMode === "matrix"} sources={readySources} onRecorded={onRecorded} onBack={onBackToManual} />;
+  const resumeQuery = new URLSearchParams(retest ? { retest: retest.retestId } : { mode: "practice" });
+  if (!retest && !initialProblem && initialFocus) {
+    resumeQuery.set("skillLabel", initialFocus.skillLabel);
+    if (initialFocus.requirementKey) resumeQuery.set("requirementKey", initialFocus.requirementKey);
+  }
+  const returnTo = initialProblem ? `/opening/practice?sourceId=${initialProblem.sourceId}` : `/opening/courses/${courseId}/study?${resumeQuery}`;
   const content = (
     <fieldset disabled={!ready} aria-busy={!ready} className="space-y-3 border-t border-line pt-4">
+      <PracticeStudyBinding courseId={courseId} attempt={attempt} observationId={recorded?.id} returnTo={returnTo} retest={Boolean(retest && !recorded)} />
       {!ready ? <p className="text-sm text-text-3" role="status">正在恢复练习…</p> : null}
       {attempt || recorded ? <h3 className="text-sm font-semibold text-text">{recorded ? "已保存的作答" : "完成自己的尝试"}</h3> : null}
       {storageWarning ? <p className="text-xs text-warn" role="status">答案暂时只在当前页面保留，刷新前请先复制。</p> : null}
@@ -448,7 +450,7 @@ function PracticeForm({ courseId, retest = null, skillLabels: skillLabelsProp, o
           {referenceSkipped ? (
             <p className="text-xs leading-6 text-text-3" role="status">已跳过参考核对，保持自报结果。</p>
           ) : null}
-          {onAskAttempt ? <button type="button" className="min-h-11 text-sm text-accent underline underline-offset-4" onClick={() => onAskAttempt({ ...attempt, observationId: recorded.id })}>围绕本次作答继续提问</button> : <details className="border-t border-line pt-3"><summary className="min-h-10 cursor-pointer text-sm text-text-2">围绕本次作答继续提问</summary><div className="mt-3 h-[36rem] max-h-[75dvh]"><AssistantView embedded startFresh initialCourseId={courseId} initialSourceIds={attempt.sourceIds} learningAttempt={{ ...attempt, observationId: recorded.id }} /></div><p className="mt-2 text-xs leading-6 text-text-3">后续帮助仍关联这次作答；已保存的原答案不会被重写。</p></details>}
+          {onAskAttempt ? <button type="button" className="min-h-11 text-sm text-accent underline underline-offset-4" onClick={() => onAskAttempt({ ...attempt, observationId: recorded.id })}>围绕本次作答继续提问</button> : null}
           <div className="flex flex-wrap gap-2">
             {attempt.problemId ? (
               <button
@@ -539,30 +541,11 @@ function PracticeForm({ courseId, retest = null, skillLabels: skillLabelsProp, o
               primary={{ type: "submit", label: draft.submission ? "重试保存同一答案" : attempt.problemId ? "保存并批改" : "保存当前答案",
                 disabled: pending || Boolean(initialProblem && !answer.trim() && !gradingPhoto.workSourceId) }} /> : null}
           </form>
-          <div className="border-t border-line pt-3">
-            <button
-              type="button"
-              disabled={pending || Boolean(draft.submission)}
-              aria-expanded={onAskAttempt ? undefined : helpOpen}
-              onClick={() => {
-                if (onAskAttempt) { onAskAttempt(attempt); return; }
-                setHelpOpenedOnce(true);
-                setHelpOpen((open) => !open);
-                if (attempt) void refreshDeliveredAssistance(attempt.id);
-              }}
-              className="text-sm text-accent underline"
-            >
-              {onAskAttempt ? "问本题" : helpOpen ? "收起本次练习辅导" : "需要时再打开辅导（默认收起）"}
-            </button>
-            {!onAskAttempt && helpOpenedOnce ? (
-              <div className={helpOpen ? "mt-2" : "hidden"} aria-hidden={!helpOpen}>
-                <AssistantView learningAttempt={attempt} />
-              </div>
-            ) : null}
-            <p className="mt-2 text-xs text-text-3">
-              {onAskAttempt ? "本题辅导在辅助区继续，帮助关联本次作答。" : "辅导嵌在底部且默认收起。"}使用保存模式记录可取回的提示或解析；不证明你已阅读。先保留自己的尝试，再对照参考；提交前获取提示或解析会记录帮助。
-            </p>
-          </div>
+          {onAskAttempt && !retest && <div className="border-t border-line pt-3">
+            <button type="button" disabled={pending || Boolean(draft.submission)} className="min-h-11 text-sm text-accent underline"
+              onClick={() => { onAskAttempt(attempt); void refreshDeliveredAssistance(attempt.id); }}>问本题</button>
+            <p className="mt-2 text-xs text-text-3">辅导跟着这次作答。提交前获取的提示或解析会计入帮助记录。</p>
+          </div>}
         </div>
       )}
       {error ? <p className="text-sm text-danger" role="alert">{error}</p> : null}

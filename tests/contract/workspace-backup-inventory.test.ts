@@ -42,6 +42,16 @@ describe("learner backup inventory", () => {
     expect(validateOpeningRestore({ ...draft, tables: { v3_learner_context_blocks: [] } }, []).allowed).toBe(false);
   });
 
+  it("keeps private canvas sheets and retest vault tokens out of both archive formats", () => {
+    for (const name of ["opening_conversation_canvases", "opening_handout_retests"]) {
+      expect(BACKUP_FORBIDDEN_TABLES).toContain(name);
+      expect(OPENING_BACKUP_TABLES).not.toContain(name);
+      expect(NATIVE_BACKUP_TABLES).not.toContain(name);
+      expect(validateOpeningRestore({ ...draft, tables: { [name]: [{ workspace_id: workspaceId }] } }, []))
+        .toMatchObject({ allowed: false, recordCounts: {} });
+    }
+  });
+
   it("keeps private supply, exposure and quota ledgers permanently forbidden", () => {
     for (const name of ["opening_course_reserved_questions", "opening_course_question_exposures", "opening_course_question_exposure_coverage",
       "opening_budget_reservations", "opening_budget_reconcile_events", "opening_parent_interaction_budgets"]) {

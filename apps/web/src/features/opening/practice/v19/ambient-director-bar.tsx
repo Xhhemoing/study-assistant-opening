@@ -40,7 +40,7 @@ export type AmbientDirectorBarProps = {
 };
 
 const MOBILE_OPTICAL_STOPS = [
-  { id: "Z0_COMPASS", label: "今日", zoom: 0.15 },
+  { id: "Z0_COMPASS", label: "概览", zoom: 0.15 },
   { id: "Z1_CONSTELLATION", label: "关联", zoom: 0.4 },
   { id: "Z2_SKELETON", label: "精学·浅", zoom: 0.62 },
   { id: "Z2_FULL", label: "精学·中/深", zoom: 0.76 },
@@ -48,7 +48,7 @@ const MOBILE_OPTICAL_STOPS = [
 ] as const;
 
 function currentMobileLensLabel(lens: ZoomLens, zoom: number): string {
-  if (lens === "Z0_COMPASS") return "今日";
+  if (lens === "Z0_COMPASS") return "概览";
   if (lens === "Z1_CONSTELLATION") return "关联";
   if (lens === "Z3_SOURCE_PROOF") return "原书";
   return zoom >= 0.68 ? "精学·中/深" : "精学·浅";

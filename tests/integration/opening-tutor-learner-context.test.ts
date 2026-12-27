@@ -68,6 +68,28 @@ it("keeps missing, damaged, unresolved and explicitly cleared selections unknown
   expect((await f.read())?.goalPreferenceProfile?.goal).toEqual({ source: "unknown", reason: "invalid" });
   await fixture.sql`UPDATE workspace_preferences SET adaptive_planning=${fixture.sql.json(DEFAULT_OPENING_ADAPTIVE_PREFS)} WHERE workspace_id=${fixture.scope.workspaceId}`;
 });
+it("changes the next conversation only on a verified independent recovery, scoped to admitted sources", async () => {
+  const f = await learningAttemptFixture(fixture);
+  const repo = createOpeningTutorLearnerContextRepository(fixture.sql);
+  const binding = { courseId: f.courseId, skillLabel: "矩阵标量乘法", sourceIds: [f.sourceId] };
+  const { id: sessionId } = await f.learning.createSession(fixture.scope, binding);
+  const read = () => repo.read(fixture.scope, { courseId: f.courseId, sourceIds: [f.sourceId] });
+  const submit = async (variant: number, answer: string, helped = false) => {
+    const a = await f.attempts.create(fixture.scope, { sessionId, clientKey: randomUUID(),
+      matrixExercise: { sourceId: f.sourceId, exerciseKey: "scalar", variant } });
+    return f.learning.insertObservation(fixture.scope, { ...binding, sessionId, attemptId: a.id, problemId: a.problemId,
+      answer, clientKey: randomUUID(), assistance: helped ? "hinted" : "independent", outcome: "correct" });
+  };
+  await submit(0, "[[0,0],[0,0]]");
+  expect(await read()).toMatchObject({ recentPractice: [{ latest: "independent_incorrect" }] });
+  await submit(1, "[[-4,0],[8,-6]]", true);
+  expect(await read()).toMatchObject({ recentPractice: [{ latest: "assisted" }] });
+  const last = await submit(2, '[["3/2",1],[-1,"-3/2"]]');
+  expect(last.eligibility?.verifiedCorrect).toBe("yes");
+  expect(await read()).toMatchObject({ weaknesses: [], recentPractice: [{ latest: "independent_correct", priorErrors: 1 }] });
+  expect((await repo.read(fixture.scope, { courseId: f.courseId, sourceIds: [] }))?.observationIds).toEqual([]);
+});
+
 async function wrongAnswer(withHelp = true) {
   const f = await learningAttemptFixture(fixture), attempt = await f.start();
   // Real delivered help remains usable context even when an AI verdict is uncalibrated.

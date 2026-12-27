@@ -40,6 +40,24 @@ describe("parsed source content handlers", () => {
     expect(JSON.stringify(body)).not.toContain("secret/private-page");
     expect((await GET(request(id, "?page=99"), context(id))).status).toBe(404);
   });
+  it("reads the original paragraph after publishing different text on the same page", async () => {
+    const id = await seed(), versions = createOpeningSourceChunksRepository(f.sql);
+    const publish = (sourceVersion: number, text: string) => versions.replaceChunks(f.scope, { sourceId: id, sourceVersion,
+      chunks: [{ page: 1, text, imageObjectKey: null, slideLabel: null, startMs: null, endMs: null }] });
+    await publish(0, "方向检验\n\n旧版射线边界");
+    const [original] = await versions.listChunks(f.scope, id);
+    await f.sql`UPDATE opening_sources SET version=1,parse_state='running' WHERE id=${id}`;
+    await publish(1, "方向检验\n\n新版补充");
+    const query = `&page=1&chunkId=${original!.id}&paragraph=2`;
+    expect((await GET(request(id, "?version=0" + query), context(id))).status).toBe(409);
+    await f.sql`INSERT INTO opening_source_versions(source_id,version,workspace_id,bytes,sha256,availability)
+      SELECT id,0,workspace_id,bytes,sha256,'available' FROM opening_sources WHERE id=${id}`;
+    const historical = await GET(request(id, "?version=0" + query), context(id));
+    expect(historical.status).toBe(200);
+    expect(await historical.json()).toMatchObject({ currentVersion: 1, version: 0, paragraph: 2, text: "旧版射线边界" });
+    expect((await GET(request(id, "?version=1" + query), context(id))).status).toBe(404);
+    expect((await GET(request(id, "?version=0" + query + "&paragraph=1"), context(id))).status).toBe(400);
+  });
   it.each(["?page=0", "?page=1.5", "?version=-1", "?version=NaN", "?page="])('rejects invalid query %s', async query => {
     const id = randomUUID();
     expect((await GET(request(id, query), context(id))).status).toBe(400);

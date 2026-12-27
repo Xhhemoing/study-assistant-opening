@@ -48,7 +48,7 @@ export function ConversationThread({ history, scrollCursor, view, step, feedback
       {entry.resultLabel ? <p>{entry.resultLabel}</p> : null}
     </li>)}
     <li key={`step:${view.step.id}`} className="motion-safe:animate-text-in">{step}</li>
-    {view.sealed && view.answerSummary ? <li className="flex justify-end motion-safe:animate-text-in">
+    {(view.sealed || view.result) && view.answerSummary ? <li className="flex justify-end motion-safe:animate-text-in">
       <section aria-label="我的作答" className="max-w-[85%] space-y-1 rounded-tile bg-accent-soft p-3 text-sm leading-7">
         <p className="text-xs text-text-2">我的作答</p>
         <p>{view.answerSummary}</p>

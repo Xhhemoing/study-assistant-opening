@@ -101,9 +101,9 @@ function isPendingCommandStale(command: Command, snapshot: CourseRouteSnapshot |
   }
   return false;
 }
-type RoutePanelProps = { courseId: string; archived?: boolean; grouped?: boolean; originalConversationId?: string | null; refreshToken?: number; onKnowledgeRebuilt?: () => void; onChanged?: () => void; client?: CourseRouteClient; goalsClient?: Pick<LearningGoalClient, "list">; knowledgeClient?: KnowledgeRebuildClient; onNavigate?: (href: string) => void };
+type RoutePanelProps = { courseId: string; archived?: boolean; originalConversationId?: string | null; refreshToken?: number; onKnowledgeRebuilt?: () => void; onChanged?: () => void; client?: CourseRouteClient; goalsClient?: Pick<LearningGoalClient, "list">; knowledgeClient?: KnowledgeRebuildClient; onNavigate?: (href: string) => void };
 export function CourseRoutePanel(props: RoutePanelProps) { return <RoutePanel key={props.courseId} {...props} />; }
-function RoutePanel({ courseId, archived = false, grouped = false, originalConversationId, refreshToken = 0, onKnowledgeRebuilt, onChanged, client: suppliedClient, goalsClient, knowledgeClient, onNavigate = href => window.location.assign(href) }: RoutePanelProps) {
+function RoutePanel({ courseId, archived = false, originalConversationId, refreshToken = 0, onKnowledgeRebuilt, onChanged, client: suppliedClient, goalsClient, knowledgeClient, onNavigate = href => window.location.assign(href) }: RoutePanelProps) {
   const client = useMemo(() => suppliedClient ?? createCourseRouteClient(), [suppliedClient]);
   const goalClient = useMemo(() => goalsClient ?? createLearningGoalClient(), [goalsClient]);
   const [snapshot, setSnapshot] = useState<CourseRouteSnapshot | null>(null), [goals, setGoals] = useState<LearningGoalList | null>(null);
@@ -216,7 +216,7 @@ function RoutePanel({ courseId, archived = false, grouped = false, originalConve
   function reviewScope() { if (!editing) openScope(); setRevealScope(value => value + 1); }
   const locked = busy || Boolean(pending) || archived;
   const availableGoals = goals?.goals.filter(goal => goal.courseIds.includes(courseId)) ?? [];
-  const goalsHref = originalConversationId ? conversationObjectHref(`/opening/courses/${encodeURIComponent(courseId)}?tab=${grouped ? "overview" : "progress"}#course-goals`, originalConversationId) : `?tab=${grouped ? "overview" : "progress"}#course-goals`;
+  const goalsHref = originalConversationId ? conversationObjectHref(`/opening/courses/${encodeURIComponent(courseId)}?tab=overview#course-goals`, originalConversationId) : `?tab=overview#course-goals`;
   const startBlockers = snapshot ? routeStartBlockers({ archived, busy, pending: Boolean(pending), goalId, scopeState: snapshot.scopeState }) : [];
   return <section id="course-learning-route" aria-labelledby="course-route-heading" className="space-y-3 border-t border-line pt-5">
     <div className="flex flex-wrap items-center justify-between gap-2"><h2 id="course-route-heading" className="text-base font-semibold">全课路线与下一步</h2><a className={ui.quiet} href={goalsHref}>目标与成功标准</a></div>

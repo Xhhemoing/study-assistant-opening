@@ -82,6 +82,17 @@ export const COURSE_CATALOG: Readonly<Record<FocusedCourseId, CourseMeta>> = {
   },
 };
 
+/** Only fixed exercise identifiers can travel between the practice page and sign-in. */
+export function catalogSubject(problemId: unknown): WorkbenchSubject | undefined {
+  if (typeof problemId !== "string" || problemId.length > 32) return undefined;
+  if (/^lf1_-?\d+_-?\d+$/.test(problemId)) return "math_lf1";
+  if (/^lf2_(trap|order2)_\d+$/.test(problemId)) return "math_lf2";
+  if (/^lf3_rad_\d+$/.test(problemId)) return "math_lf3";
+  if (/^cs408_pages_(v1|\d+)$/.test(problemId)) return "cs408_pages";
+  if (/^cs408_tcp_\d+$/.test(problemId)) return "cs408_tcp";
+  return undefined;
+}
+
 export function courseForSubject(subject?: WorkbenchSubject): FocusedCourseId {
   if (subject === "cs408_pages" || subject === "cs408_tcp") return "cs408";
   return "math";

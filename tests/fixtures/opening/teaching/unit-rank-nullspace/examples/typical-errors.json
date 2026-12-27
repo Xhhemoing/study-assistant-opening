@@ -4,10 +4,10 @@
     "goalIds": [
       "G-RN-02"
     ],
-    "wrongClaimZh": "N(A) 就是 Col(A)，都是 A 的「核心理解空间」。",
-    "whyWrongZh": "N(A)⊆R^n，Col(A)⊆R^m，定义与所在空间均不同。",
-    "correctRedirectZh": "分别用 {x:Ax=0} 与列张成定义，并指出输入/输出空间。",
-    "detectionHint": "同一句子里把零空间与列空间当作同一集合",
+    "wrongClaimZh": "对任意方阵 A，都有 N(A)=Col(A)。",
+    "whyWrongZh": "取 A=diag(1,0)，零空间是 y 轴，列空间是 x 轴。它们同在 R² 中，维数相同，集合却不同。",
+    "correctRedirectZh": "分别解 Ax=0、求各列的张成空间，再比较两者。对 A=[[0,1],[0,0]]，它们恰好都是 x 轴。",
+    "detectionHint": "检查是否断言任意方阵都满足此等式。针对具体矩阵得出的等式需代回检验。",
     "sourceAnchors": [
       {
         "sourceId": "SRC-RN-02",

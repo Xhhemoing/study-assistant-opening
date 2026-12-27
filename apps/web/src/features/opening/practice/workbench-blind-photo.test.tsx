@@ -84,17 +84,19 @@ describe("workbench blind photo & confidence contrast funnel", () => {
       firewallBlocked: false,
       blockedReason: "provider_unavailable" as const,
     });
-    await transcribeWorkbenchBlindPhoto(
+    const unavailable = await transcribeWorkbenchBlindPhoto(
       req,
       { photoHash: "same_spoofed_hash", imageDataUrl: PNG_A },
       {
         resolveContext: async () => ({ userId: fakeScope.ownerUserId, sql: {} as Sql, scope: fakeScope }),
         consumeQuota,
         releaseQuota,
+        inspectPass: async () => makeStatus(),
         callGateway: gateway,
       },
     );
     expect(slots.size).toBe(0);
+    expect(unavailable.body).toMatchObject({ source: "manual_confirm_fallback", passStatus: { handwrittenTrialUsed: 0 } });
 
     // Even when client sends identical photoHash="same_spoofed_hash", 3 distinct images consume 3 distinct server digests
     for (const img of [PNG_A, PNG_B, PNG_C]) {

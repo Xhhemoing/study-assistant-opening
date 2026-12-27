@@ -106,7 +106,13 @@ export function groupTodayQueue(
     other.push(task);
   }
 
-  return { confirmed, dueRetests, overdue, other, upcomingRetestCount, deferred, done };
+  const prioritizedConfirmed = [
+    ...confirmed.filter((task) => isDueRetest(task, now)),
+    ...confirmed.filter((task) => !isDueRetest(task, now) && isOverdue(task, now)),
+    ...confirmed.filter((task) => !isDueRetest(task, now) && !isOverdue(task, now)),
+  ];
+
+  return { confirmed: prioritizedConfirmed, dueRetests, overdue, other, upcomingRetestCount, deferred, done };
 }
 
 /** Show at most five actionable rows, retaining a linked/selected task in view. */

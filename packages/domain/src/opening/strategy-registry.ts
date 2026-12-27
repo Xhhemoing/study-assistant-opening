@@ -6,7 +6,8 @@ const STRATEGY_SUFFIX = {
 
 export const strategyTemplateSchema = z
   .object({
-    id: z.literal("default-strict-citation"),
+    id: z.enum(["default-strict-citation", "discussion-2", "discussion-3", "discussion-5"]),
+    discussionRounds: z.union([z.literal(2), z.literal(3), z.literal(5)]).optional(),
     version: z.string().min(1).max(20),
     displayName: z.string().min(1).max(120),
     citationPolicy: z.literal("require_page"),
@@ -27,17 +28,21 @@ const DEFAULT_TEMPLATE: StrategyTemplate = strategyTemplateSchema.parse({
 const TEMPLATES: Record<string, StrategyTemplate> = {
   [DEFAULT_TEMPLATE.id]: DEFAULT_TEMPLATE,
 };
+for (const discussionRounds of [2, 3, 5] as const) {
+  const id = `discussion-${discussionRounds}`;
+  TEMPLATES[id] = strategyTemplateSchema.parse({ ...DEFAULT_TEMPLATE, id, discussionRounds, displayName: `多模型讨论 · ${discussionRounds} 轮` });
+}
 
 export const DEFAULT_STRATEGY_TEMPLATE_ID = DEFAULT_TEMPLATE.id;
 
 export function resolveStrategyTemplate(
   id: string | null | undefined,
 ): StrategyTemplate {
-  return (id && TEMPLATES[id]) || DEFAULT_TEMPLATE;
+  return id && Object.hasOwn(TEMPLATES, id) ? TEMPLATES[id]! : DEFAULT_TEMPLATE;
 }
 
 export function getStrategyTemplate(id: string): StrategyTemplate {
-  const template = TEMPLATES[id];
+  const template = Object.hasOwn(TEMPLATES, id) ? TEMPLATES[id] : undefined;
   if (!template) {
     throw new Error(`unknown strategy template: ${id}`);
   }

@@ -19,13 +19,10 @@ it("saves an explicit goal state with the exact revision and accepted keep polic
 it("retains an unknown lifecycle request after an old revision reread", async () => { const value = clients(); vi.mocked(value.management.lifecycle).mockRejectedValueOnce(new TypeError("lost")); await render(value); await act(async () => button("确认目标状态").click()); const original = vi.mocked(value.management.lifecycle).mock.calls[0]; await act(async () => button("重新读取目标状态").click()); expect(host.textContent).toContain("状态保存待确认"); await act(async () => button("重新确认这次状态变更").click()); expect(vi.mocked(value.management.lifecycle).mock.calls[1]).toEqual(original); });
 it("asks for and sends a real maintenance interval for a reduced goal", async () => { const value = clients(); await render(value); const select = host.querySelector('select[aria-label="目标状态"]') as HTMLSelectElement; await act(async () => { select.value = "reduced"; select.dispatchEvent(new Event("change", { bubbles: true })); }); expect(host.textContent).toContain("维护间隔（天）"); await act(async () => button("确认目标状态").click()); expect(value.management.lifecycle).toHaveBeenCalledWith(expect.objectContaining({ lifecycle: "reduced", maintenanceIntervalDays: 7 })); });
 it.each([401, 409])("keeps the unknown lifecycle intent after retry status %s", async status => { const { LearningManagementRequestError } = await import("../planning/learning-management-client"); const value = clients(); vi.mocked(value.management.lifecycle).mockRejectedValueOnce(new TypeError("lost")).mockRejectedValueOnce(new LearningManagementRequestError("请核对", status)); await render(value); await act(async () => button("确认目标状态").click()); const original = vi.mocked(value.management.lifecycle).mock.calls[0]; await act(async () => button("重新确认这次状态变更").click()); await act(async () => button("重新读取目标状态").click()); expect(host.textContent).toContain("状态保存待确认"); await act(async () => button("重新确认这次状态变更").click()); expect(vi.mocked(value.management.lifecycle).mock.calls[2]).toEqual(original); });
-it.each([
-  ["omitted", undefined, "?tab=progress#course-goals"],
-  ["ungrouped", false, "?tab=progress#course-goals"],
-  ["grouped", true, "?tab=overview#course-goals"],
-] as const)("links to the goal form on the right tab when grouping is %s", async (_label, grouped, href) => {
+it("links to the goal form in the study section", async () => {
+  const href = "?tab=overview#course-goals";
   const value = clients(); vi.mocked(value.goals.list).mockResolvedValueOnce({ goals: [], selectedGoalIds: {}, legacyConflicts: [] } as never);
-  await act(async () => root.render(<CourseLifecycleControl courseId={id} grouped={grouped} goalsClient={value.goals} client={value.management} />));
+  await act(async () => root.render(<CourseLifecycleControl courseId={id} goalsClient={value.goals} client={value.management} />));
   const link = [...host.querySelectorAll("a")].find(item => item.textContent === "先确认课程目标");
   expect(link?.getAttribute("href")).toBe(href);
 });
@@ -43,11 +40,11 @@ it("preserves originalConversationId from prop or ObjectConversationContext on g
   const conversation = "66666666-6666-4666-8666-666666666666";
   const value = clients();
   vi.mocked(value.goals.list).mockResolvedValue({ goals: [], selectedGoalIds: {}, legacyConflicts: [] } as never);
-  await act(async () => root.render(<CourseLifecycleControl courseId={id} grouped originalConversationId={conversation} goalsClient={value.goals} client={value.management} />));
+  await act(async () => root.render(<CourseLifecycleControl courseId={id} originalConversationId={conversation} goalsClient={value.goals} client={value.management} />));
   expect([...host.querySelectorAll("a")].find(item => item.textContent === "先确认课程目标")?.getAttribute("href"))
     .toBe(`/opening/courses/${id}?tab=overview&conversation=${conversation}#course-goals`);
 
   await act(async () => root.render(<ObjectConversationContext.Provider value={conversation}><CourseLifecycleControl courseId={id} goalsClient={value.goals} client={value.management} /></ObjectConversationContext.Provider>));
   expect([...host.querySelectorAll("a")].find(item => item.textContent === "先确认课程目标")?.getAttribute("href"))
-    .toBe(`/opening/courses/${id}?tab=progress&conversation=${conversation}#course-goals`);
+    .toBe(`/opening/courses/${id}?tab=overview&conversation=${conversation}#course-goals`);
 });

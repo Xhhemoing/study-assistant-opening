@@ -5,6 +5,7 @@ import { createSystemQueryRoute } from "./system-query-routing";
 import type { SystemQueryClock } from "./system-query-intent";
 export type { SystemQueryClock } from "./system-query-intent";
 import { z } from "zod";
+import { coordinateReviewQuestion, matchingMatrixTopic, matrixExerciseSkillLabel, wantsCoordinateReview } from "@aistudy/domain";
 import { isRecordFollowup, systemQueryRequestSchema, systemQueryResultSchema, systemQueryReceiptSchema, type RecordQuestionContext, type RecordTopic, type ProviderInput, type ProviderOutput, type SystemQueryReceipt, type SystemQueryRequest, type SystemQueryResult, type SystemQueryAuthorization } from "@aistudy/contracts";
 
 const clarifications: Record<string, string> = { clarify_scope: "请说明要查询的任务类型和日期；当前仅支持指定日期的已确认计划或后台任务状态。", clarify_query: "当前无法确定这条续问指向的记录；请重新说明要查询的记录、课程或日期。", date_scope_unavailable: "当前状态工具只支持即时快照，无法核实指定日期的历史或未来状态；可以查询当前状态，或指定日期的已确认计划。", clarify_course: "有多门匹配课程，请用课程链接或更完整的名称确认要查哪门。", course_not_found: "没有找到匹配的可用课程；请确认课程名称，不会用其他课程代替。", scope_unavailable: "课程范围暂时无法核实，请重试；不会据此推断没有课程。", clarify_date: "请指定一个明确日期（今天、明天、昨天或 YYYY-MM-DD）；当前查询不支持该日期范围。" };
@@ -225,8 +226,58 @@ export async function runSystemQuery(input: {
 }
 
 /** Only server-returned records become the answer; free model prose is never authoritative. */
-export function renderSystemQuery(raw: SystemQueryReceipt): string {
+export function renderSystemQuery(raw: SystemQueryReceipt, question = "", deferFollowUp = false): string {
   const receipt = validateSystemQueryDelivery(raw);
+  const records = receipt.results.filter(r => r.name === "learning");
+  const latest = records[0];
+  if (/(?:最近|上次|上一次|最后一次)/u.test(question) && (/作答|答对|独立完成|答题/u.test(question) || wantsCoordinateReview(question))
+    && records.length === 1 && latest?.name === "learning"
+    && ((latest.status === "ok" && latest.reason === "read") || (latest.status === "partial" && latest.reason === "truncated"))
+    && receipt.results.every(r => r.name === "learning" || r.name === "courses")) {
+    const topic = matchingMatrixTopic(question);
+    const named = latest.data.filter(row => topic ? row.skillLabel === matrixExerciseSkillLabel(topic) : row.skillLabel && question.includes(row.skillLabel));
+    if (topic && !named.length) return "当前读到的记录里没有这道题的有效作答，暂时不能判断你是否独立答对。";
+    const row = (named.length ? named : latest.data)[0];
+    if (latest.status === "partial" && (!named.length || !row?.latestForSkill))
+      return "只读到了部分作答，还不能确认这个考点最近一次是否独立答对。";
+    const proof = row?.eligibility;
+    if (row?.skillLabel && proof?.usableForCurrentVersion === "yes") {
+      const skill = row.skillLabel.replace(/[\p{Cc}`*_[\]<>\\]/gu, " ").slice(0, 80);
+      const link = latest.evidence.find(e => e.recordId === row.id);
+      const source = link ? " [查看作答记录](" + link.href + ")" : "";
+      const lead = "“" + skill + "”最近一次";
+      if (skill === matrixExerciseSkillLabel("nearest")) {
+        const help = proof.independentAttempt === "yes" ? "独立作答" : row.effectiveAssistance === "hinted" ? "用过提示"
+          : row.effectiveAssistance === "revealed" ? "看过解答" : "还不能确认是否独立完成";
+        const result = proof.verifiedCorrect === "yes" ? "坐标正确" : proof.verifiedCorrect === "no" ? "坐标有误" : "坐标还没有核实";
+        const review = row.coordinateReview;
+        const work = review?.work;
+        const summary = lead + help + "，" + (work?.issue && proof.verifiedCorrect === "no"
+          ? (work.coordinatesCorrect ? "坐标正确，但推导中有等式不成立" : "坐标和推导都有误") : result) + "。";
+        if (deferFollowUp) return summary + source;
+        if (proof.verifiedCorrect === "no" && review && wantsCoordinateReview(question)) {
+          const followUp = coordinateReviewQuestion(review.finding, work);
+          if (followUp) return summary + followUp + source;
+        }
+        if (work?.issue) return summary + source;
+        if (work) return summary + "核对了 " + work.checked + " 行等式，计算一致。" + source;
+        if (review?.hasWork) return summary + "你写的过程已保留，目前只核对了坐标。" + source;
+        return summary + (proof.verifiedCorrect === "yes" && proof.independentAttempt === "yes"
+          ? "只看坐标还不知道你用了什么方法，下次可以写下为什么这个点最近。"
+          : "下次先不看提示，写下答案和理由，交卷后再核对。") + source;
+      }
+      if (proof.independentAttempt === "no") {
+        const help = row.effectiveAssistance === "hinted" ? "借助提示" : row.effectiveAssistance === "revealed" ? "看过解答" : "未确认独立完成";
+        return lead + help + (proof.verifiedCorrect === "yes" ? "后答对了" : "") + "。换一道同类题，先不看提示独立做一次。" + source;
+      }
+      if (proof.independentAttempt === "yes" && proof.verifiedCorrect !== "unknown") {
+        return lead + (proof.verifiedCorrect === "yes"
+          ? "独立答对了。下次换个条件再做，检验能否迁移。"
+          : "是独立作答，结果有误。先核对第一处不一致的步骤，再换题独立试一次。") + source;
+      }
+      return lead + "的记录不足以判断是否独立答对。可以换一道能核对结果的题再试。" + source;
+    }
+  }
   const escape = (value: string) => value.replace(/[\\`*_[\]<>]/g, "\\$&");
   const labels: Record<string, string> = { learner_state: "学习状态", explain_decision: "已保存决策", notes: "笔记元数据", cards: "卡片复习安排", exam_sprint: "冲刺快照", courses: "课程与目标", learning: "作答与学习证据", recommendation: "活动规则的建议依据", materials: "材料原文", planning: "已确认计划", jobs: "任务执行状态", settings: "非秘密设置", teaching: "教学活动" };
   const reasons: Record<SystemQueryResult["reason"], string> = { clarification_required: "需要补充查询条件", read: "已读取", no_data: "没有匹配记录", not_available: "部分依赖未核实或不可用", invalid_arguments: "查询条件不完整或该范围暂不支持；未改查其他课程或日期", truncated: "结果仅覆盖部分记录或节选", stale: "证据或来源版本待更新", timeout: "查询超时", unavailable: "暂时无法读取", limit: "已达到查询上限", repeated_query: "已停止重复查询", model_unavailable: "模型暂不可用", model_unsupported: "未取得模型工具调用" };

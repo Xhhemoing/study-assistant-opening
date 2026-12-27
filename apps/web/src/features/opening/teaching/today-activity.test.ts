@@ -2,12 +2,10 @@
 
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TeachingActivity } from "@aistudy/contracts";
 import { probeMaterialsAvailability } from "@aistudy/domain";
 import { currentCourseActivity } from "../courses/course-study-model";
-import { TodayResumeBody } from "../planning/today-resume-view";
 import { TodayDashboard } from "../planning/today-dashboard";
 import type { OpeningApi } from "../client/api";
 import {
@@ -334,25 +332,6 @@ describe("course-less writing workspace Today resume integration", () => {
     expect(todayActivityCtaLabel(null)).toBe("开始学习");
   });
 
-  it("renders course-less writing CTA in TodayResumeBody only when writing target exists", () => {
-    const emptyNoWriting = renderToStaticMarkup(
-      createElement(TodayResumeBody, {
-        state: { kind: "empty", courses: { status: "ready", items: [] } },
-      }),
-    );
-    expect(emptyNoWriting).toContain("添加第一门课");
-    expect(emptyNoWriting).not.toContain("继续写作：");
-
-    const withWriting = renderToStaticMarkup(
-      createElement(TodayResumeBody, {
-        state: { kind: "empty", courses: { status: "ready", items: [] } },
-        activity: writingActivity,
-      }),
-    );
-    expect(withWriting).toContain("继续写作：B 稿");
-    expect(withWriting).toContain(`/opening/library/${docB}?block=${block2}&amp;activity=${writingActivity.id}`);
-  });
-
   it("navigates TodayDashboard primary CTA to writingTarget.href even without courses", async () => {
     const assign = vi.fn();
     const originalLocation = window.location;
@@ -388,6 +367,8 @@ describe("course-less writing workspace Today resume integration", () => {
       });
 
       const cta = host.querySelector<HTMLButtonElement>('[data-today-primary-cta="true"]');
+      expect(host.querySelectorAll("[data-today-primary-cta]")).toHaveLength(1);
+      expect(host.textContent).not.toContain("添加第一门课");
       expect(cta?.textContent).toBe("继续写作：B 稿");
       await act(async () => {
         cta?.click();

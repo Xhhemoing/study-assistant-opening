@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { matrixPracticeProtocolSchema } from "@aistudy/contracts";
+import { parseCanonicalMatrixExercise, matrixExerciseRequirement, matrixExerciseSkillLabel } from "@aistudy/domain";
 import { courseRouteDelayedProtocolSchema } from "./opening-course-route-retest-state";
 export { readOpeningCourseRouteRetest,assertOpeningCourseRouteRetestCurrent } from "./opening-course-route-retest-state";
 import { courseRouteRetestScheduleSchema,type CourseRouteRetestSchedule,type CourseRouteRetestReceipt,type CourseRouteTaskContext,type CourseRouteTaskReadOptions,type Scope } from "@aistudy/contracts";
@@ -23,7 +25,58 @@ function receipt(row:Record<string,unknown>):CourseRouteRetestReceipt{
     href:`/opening/courses/${row.course_id}/study?task=${row.task_id}`};
 }
 export function createOpeningCourseRouteRetestRepository(sql:Sql,options:{exactVerificationEnabled?:boolean}={}){
-  return {async schedule(scope:Scope,courseId:string,raw:CourseRouteRetestSchedule):Promise<CourseRouteRetestReceipt>{
+  return {async schedulePractice(scope:Scope,courseId:string,observationId:string):Promise<CourseRouteRetestReceipt>{
+    // This is an opt-in practice cycle, not a course-route mastery check.
+    return sql.begin(async tx=>{
+      await lockWorkspaceLearningHistory(tx,scope);
+      const clientKey=`matrix-practice:${observationId}`;
+      const [existing]=await tx`SELECT r.*,t.status AS task_status FROM opening_retest_activities r
+        JOIN opening_tasks t ON t.id=r.task_id AND t.workspace_id=r.workspace_id AND t.owner_user_id=r.owner_user_id
+        WHERE r.workspace_id=${scope.workspaceId} AND r.owner_user_id=${scope.ownerUserId} AND r.course_id=${courseId}
+        AND r.accept_client_key=${clientKey} AND r.learning_protocol->>'protocolId'='matrix-practice-v1'`;
+      if(existing)return receipt(existing);
+      const [head]=await tx`SELECT o.recorded_at,o.submitted_at,o.retest_id,o.root_observation_id,v.evaluation_spec,v.source_id,v.source_version
+        FROM opening_learning_observations o JOIN opening_learning_item_versions v
+          ON v.id=o.item_version_id AND v.workspace_id=o.workspace_id AND v.owner_user_id=o.owner_user_id AND v.course_id=o.course_id
+        JOIN opening_sources s ON s.id=v.source_id AND s.workspace_id=o.workspace_id AND s.version=v.source_version
+        JOIN course_asset_memberships m ON m.workspace_id=s.workspace_id AND m.course_id=o.course_id AND m.asset_type='source'
+          AND m.asset_id=s.id AND (m.purpose IS NULL OR m.purpose IN ('teaching','practice'))
+        JOIN courses c ON c.id=o.course_id AND c.workspace_id=o.workspace_id AND c.archived_at IS NULL
+        WHERE o.workspace_id=${scope.workspaceId} AND o.owner_user_id=${scope.ownerUserId} AND o.course_id=${courseId}
+          AND o.id=${observationId} AND o.verdict_source='deterministic' AND o.server_evaluation->>'evaluatorVersion'='matrix-exact-v1'
+          AND o.server_evaluation->>'decision' IN ('correct','incorrect') AND o.server_evaluation->>'observationId'=o.id::text
+        FOR SHARE OF s,c,m`;
+      const spec=parseCanonicalMatrixExercise(head?.evaluation_spec);
+      if(!head||spec?.exerciseKey!=="nearest"||spec.variant%3===2||(!head.retest_id&&spec.variant%3!==0))
+        throw learningError("VALIDATION","请先完成当前材料中的练习，并核对批改结果。");
+      const step=spec.variant%3+1;
+      const seen=await tx`SELECT DISTINCT evaluation_spec->>'variant' AS variant FROM opening_learning_item_versions
+        WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId} AND evaluation_spec->>'exerciseKey'='nearest'`;
+      const variant=[step,step+3,step+6].find(v=>!seen.some(item=>item.variant===String(v)));
+      if(!variant)throw learningError("CONFLICT","这组题已全部见过，暂时没有新题可安排。");
+      const baseline=Math.max(Date.parse(learningIso(head.recorded_at)??""),Date.parse(learningIso(head.submitted_at)??""));
+      if(!Number.isFinite(baseline))throw learningError("CONFLICT","缺少原答案的提交时间。");
+      const earliestAt=new Date(baseline+(step===1?2:5)*86400000).toISOString();
+      await assertOpeningWorkspaceCapacity(tx,scope,{minutes:10,targetAt:new Date(earliestAt)});
+      const db=transactionClient(tx),candidateId=randomUUID(),sourceId=String(head.source_id);
+      const candidate={id:candidateId,courseId,skillLabel:matrixExerciseSkillLabel(spec.exerciseKey),requirementKey:matrixExerciseRequirement(spec),
+        prompt:"换个情境，独立做一道新题",sourceIds:[sourceId],dueAt:earliestAt,accepted:false,kind:"task" as const,
+        evidenceObservationIds:[observationId],evidenceRootIds:[String(head.root_observation_id??observationId)]};
+      const saved=await createOpeningRetestRepository(db).saveCandidates(scope,[candidate]);
+      if(!saved.length)throw learningError("CONFLICT","暂时无法安排。请核对已有复习任务、原答案和复习设置。");
+      const task=await createOpeningPlansRepository(db).createTask(scope,{title:candidate.prompt,minutes:10,dueAt:null,priority:1,candidateId,clientKey,baseVersion:0,
+        inputSnapshot:{kind:"retest",candidateId,courseId,skillLabel:candidate.skillLabel,prompt:candidate.prompt,sourceIds:[sourceId],dueAt:earliestAt,heuristic:true}});
+      const protocol=matrixPracticeProtocolSchema.parse({protocolId:"matrix-practice-v1",baselineObservationId:observationId,
+        sourceVersion:Number(head.source_version),exercise:{sourceId,exerciseKey:spec.exerciseKey,variant,retestId:candidateId}});
+      const [scheduled]=await tx`UPDATE opening_retest_activities SET learning_protocol=${tx.json(protocol)},candidate_reference_id=${candidateId},
+        accept_client_key=${clientKey},not_before_at=${earliestAt},recommended_at=${earliestAt},version=version+1,updated_at=now()
+        WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId} AND candidate_id=${candidateId} AND task_id=${task.id} RETURNING *`;
+      if(!scheduled)throw learningError("CONFLICT","新题未能保存，请重试。");
+      await tx`UPDATE opening_tasks SET not_before=${earliestAt} WHERE id=${task.id} AND workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}`;
+      await nextWorkspaceLearningHistoryRevision(tx,scope);
+      return receipt({...scheduled,task_status:"pending"});
+    });
+  },async schedule(scope:Scope,courseId:string,raw:CourseRouteRetestSchedule):Promise<CourseRouteRetestReceipt>{
     const input=courseRouteRetestScheduleSchema.parse(raw);
     return sql.begin(async tx=>{
       await lockWorkspaceLearningHistory(tx,scope);

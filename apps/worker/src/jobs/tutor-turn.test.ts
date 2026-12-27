@@ -1013,6 +1013,72 @@ describe("tutor turn handler", () => {
     expect(budget.settle).toHaveBeenCalledWith(expect.anything(), "res-1", 2, { resultRef: `opening_turn:${claimedJob.assistantTurnId}` });
   });
 
+  it.each([[2, "beta"], [3, "beta"], [5, "beta"], [3, "zai-glm-5-3-flash"]] as const)("passes each public reply over %i independently budgeted rounds with %s", async (rounds, reviewer) => {
+    const { deps, tutorJobs, budget } = setup({ claim: { ...claimedJob, mode: "think_together" } });
+    tutorJobs.getUserTurn.mockResolvedValue({ ...turn, mode: "think_together", strategyTemplateId: "discussion-" + rounds, sourceVersions: { [chunkA.sourceId]: 0 } });
+    const seen: string[] = [];
+    const model = (id: string) => {
+      const modelName = id === "beta" ? reviewer : id;
+      const modelSnapshot = { id, providerId: "p", modelName, inputCentsPerMillion: 100, outputCentsPerMillion: 200 };
+      return { modelSnapshot, ...modelSnapshot, provider: { complete: async ({ text, maxOutputTokens }: { text: string; maxOutputTokens: number }) => {
+        expect(maxOutputTokens).toBe(deps.config.maxOutputTokens);
+        if (seen.length) expect(text).toContain("argument " + seen.length);
+        expect(text).not.toContain("提议 · alpha");
+        seen.push(id);
+        return { text: "argument " + seen.length, candidates: [], citedChunkIds: [], requestId: null, inputTokens: 30, outputTokens: 10 };
+      } } };
+    };
+    const stream = { begin: vi.fn(), append: vi.fn() };
+    await createTutorTurnHandler({ ...deps, stream, resolveModel: async () => model("alpha"), resolveFallbackModel: async () => model("beta") })(claimedJob.id);
+    expect(seen).toEqual(["alpha", "beta", "alpha", "beta", "alpha"].slice(0, rounds));
+    expect(budget.settle).toHaveBeenCalledTimes(rounds);
+    expect(tutorJobs.completeTurn).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringMatching(new RegExp("提议 · alpha.*argument 1.*质疑 · " + reviewer + ".*argument 2", "s")) }), expect.anything());
+    expect(stream.append).toHaveBeenCalledOnce();
+  });
+
+  it("keeps prior reasoning without passing app speaker labels to the follow-up", async () => {
+    const { deps, provider, tutorJobs } = setup();
+    const question = { role: "user" as const, text: "求解" };
+    const text = "**第 1 轮 · 提议 · alpha**\n\n两种可能\n\n**第 2 轮 · 质疑 · beta**\n\n验算通过";
+    tutorJobs.loadHistoryContext.mockResolvedValue({ history: [question, { role: "assistant", text }], sourceRefs: [] });
+    await createTutorTurnHandler(deps)(claimedJob.id);
+    expect(provider.complete.mock.calls[0]![0].history).toEqual([question, { role: "assistant", text: "两种可能\n\n验算通过" }]);
+  });
+
+  it("refuses an alias of the primary before sending or reserving a discussion", async () => {
+    const { deps, tutorJobs, budget, provider } = setup({ claim: { ...claimedJob, mode: "think_together" } });
+    tutorJobs.getUserTurn.mockResolvedValue({ ...turn, mode: "think_together", strategyTemplateId: "discussion-2", sourceVersions: { [chunkA.sourceId]: 0 } });
+    const modelSnapshot = { id: "a", providerId: "p", modelName: "alpha", inputCentsPerMillion: 10, outputCentsPerMillion: 20 };
+    await expect(createTutorTurnHandler({ ...deps, resolveModel: async () => ({ modelSnapshot, ...modelSnapshot, provider }),
+      resolveFallbackModel: async () => ({ ...modelSnapshot, modelSnapshot: { ...modelSnapshot, id: "b", modelName: "p/ALPHA" }, provider }) })(claimedJob.id)).rejects.toThrow(/不同/);
+    expect(budget.reserve).not.toHaveBeenCalled();
+    expect(provider.complete).not.toHaveBeenCalled();
+  });
+
+  it("does not count a repeated answer as new evidence or publish a partial discussion after a refusal", async () => {
+    for (const outcome of ["refused", "duplicate", "echo"]) {
+      const refused = outcome === "refused";
+      const { deps, tutorJobs, provider, budget } = setup({ claim: { ...claimedJob, mode: "think_together" } });
+      tutorJobs.getUserTurn.mockResolvedValue({ ...turn, mode: "think_together", strategyTemplateId: "discussion-2", sourceVersions: { [chunkA.sourceId]: 0 } });
+      const route = (id: string) => {
+        const modelSnapshot = { id, providerId: "p", modelName: id, inputCentsPerMillion: 100, outputCentsPerMillion: 200 };
+        return { provider, modelSnapshot, ...modelSnapshot };
+      };
+      if (refused) budget.reserve.mockResolvedValueOnce({ id: "r1" }).mockRejectedValueOnce(new Error("budget exhausted"));
+      const reply = (text: string) => ({ text, candidates: [], citedChunkIds: [], requestId: null, inputTokens: 20, outputTokens: 10 });
+      if (outcome === "echo") provider.complete.mockResolvedValueOnce(reply("F = ma")).mockResolvedValueOnce(reply(turn.text + "\n\n" + turn.text));
+      const run = createTutorTurnHandler({ ...deps, resolveModel: async () => route("a"), resolveFallbackModel: async () => route("b") });
+      if (refused) {
+        await expect(run(claimedJob.id)).rejects.toThrow("budget exhausted");
+        expect(provider.complete).toHaveBeenCalledOnce();
+        expect(tutorJobs.completeTurn).not.toHaveBeenCalled();
+      } else {
+        await run(claimedJob.id);
+        expect(tutorJobs.completeTurn).toHaveBeenCalledWith(expect.objectContaining({ text: expect.stringMatching(/F = ma.*没有补充新依据/s) }), expect.anything());
+      }
+    }
+  });
+
   it("BC1: the same tutor operation keeps one unknown reservation and never re-sends", async () => {
     // Fake ledger mirrors opening-budget idempotency by requestId (operationId key).
     const reservations: { requestId: string; id: string; state: "reserved"; outcomeUnknownAt: Date | null }[] = [];

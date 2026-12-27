@@ -44,7 +44,7 @@ describe("course section routes", () => {
     expect(courseTabHref("c", "notes", "?conversation=invalid")).not.toContain("conversation");
     expect(courseTabHref("c", "notes", `?conversation=${conversation}&conversation=${conversation}`)).not.toContain("conversation");
     const html = renderToStaticMarkup(createElement(CourseTabs, { courseId: "c", conversationId: conversation, children: null }));
-    expect(html.match(new RegExp(`conversation=${conversation}`, "g"))).toHaveLength(6);
+    expect(html.match(new RegExp(`conversation=${conversation}`, "g"))).toHaveLength(3);
   });
   it("preserves retest identity and practice targeting for legacy study links", () => {
     expect(legacyCourseStudyHref("c", "?retest=r&task=t&tab=progress", "#course-learning-records")).toBe("/opening/courses/c/study?retest=r&task=t");
@@ -58,10 +58,10 @@ describe("course section routes", () => {
       createElement(CoursePanel, { name: "materials", children: createElement("input", { name: "material", defaultValue: "unsaved" }) }),
     ));
     expect(html).toContain('aria-current="page"');
-    for (const label of ["学习", "练习", "复习", "资料", "笔记", "进展"]) expect(html).toContain(`>${label}</a>`);
+    for (const label of ["学习安排", "章节路线", "记录与资料"]) expect(html).toContain(`>${label}</a>`);
     expect(html).not.toContain('role="tablist"');
     expect(html.match(/aria-current="page"/g)).toHaveLength(1);
-    expect(html).toContain('href="/opening/courses/c?tab=materials"');
+    expect(html).toContain('href="/opening/courses/c?tab=progress"');
     expect(html).toMatch(/<section hidden="" aria-label="资料"[^>]*><input name="material" value="unsaved"/);
     expect(html).toContain('name="goal" value="draft"');
   });

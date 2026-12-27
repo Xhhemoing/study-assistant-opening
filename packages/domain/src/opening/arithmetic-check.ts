@@ -21,12 +21,13 @@ function normalize(text: string): string {
 }
 
 /** Returns null for invalid or unsupported expressions, including units, symbols and approximations. */
-function parse(text: string): Rational | null {
+function parse(text: string, allowSquares = false): Rational | null {
   // Whitespace can denote a mixed fraction; deleting it would change 1 1/2 into 11/2.
   if (/[\d.]\s+[\d.]/.test(text)) return null;
   const source = normalize(text);
-  if (!source || source.length > 256 || !/^[\d.+\-*/()]+$/.test(source)) return null;
-  const tokens = source.match(/\d+(?:\.\d+)?|\.\d+|[+\-*/()]/g) ?? [];
+  if (!source || source.length > 256 || !/^[\d.+\-*/()²]+$/.test(source)) return null;
+  if (source.includes("²") && (!allowSquares || source.split("²").length > 5)) return null;
+  const tokens = source.match(/\d+(?:\.\d+)?|\.\d+|[+\-*/()²]/g) ?? [];
   if (tokens.join("") !== source || tokens.length > 128) return null;
   let position = 0;
   function atom(depth: number): Rational {
@@ -36,16 +37,21 @@ function parse(text: string): Rational | null {
       const value = atom(depth + 1);
       return { ...value, n: token === "-" ? -value.n : value.n };
     }
+    const square = (value: Rational) => {
+      if (tokens[position] !== "²") return value;
+      position++;
+      return rational(value.n ** 2n, value.d ** 2n);
+    };
     if (token === "(") {
       const value = sum(depth + 1);
       if (tokens[position++] !== ")") throw new RangeError("missing parenthesis");
-      return value;
+      return square(value);
     }
     if (!token || !/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(token) || token.replace(".", "").length > 18) {
       throw new RangeError("invalid number");
     }
     const decimals = token.split(".")[1]?.length ?? 0;
-    return rational(BigInt(token.replace(".", "")), 10n ** BigInt(decimals));
+    return square(rational(BigInt(token.replace(".", "")), 10n ** BigInt(decimals)));
   }
   function product(depth: number): Rational {
     let value = atom(depth);
@@ -73,6 +79,11 @@ function parse(text: string): Rational | null {
   }
 }
 
+/** Whole sides of a written equality only. No question/punctuation stripping. */
+export function readCalculationValue(side: string): Rational | null {
+  return parse(side.replace(/\^\s*2(?![\d.])/gu, "²").replaceAll("⋅", "*"), true);
+}
+
 /** The same question grammar used by the existing arithmetic corroborator. */
 export function evaluateArithmeticQuestion(question: string): Rational | null {
   if (question.length > 400) return null;
@@ -98,7 +109,7 @@ export function checkArithmeticAnswer(question: string, answer: string): "correc
   if (!expected) return null;
   const steps = answer.trim().replace(/^(?:答案|答|answer)\s*[:：]\s*/i, "").split("=");
   if (steps.length > 12) return null;
-  const values = steps.map(parse);
+  const values = steps.map(side => parse(side));
   if (values.some(value => value === null)) return null;
   return values.every(value => equal(value!, expected)) ? "correct" : "incorrect";
 }

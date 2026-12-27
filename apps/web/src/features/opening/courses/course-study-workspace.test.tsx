@@ -4,9 +4,11 @@ import { act, createElement, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { OpeningApi } from "../client/api";
-import type { ActivitySpecClientInit, LearningResume, TeachingActivity } from "@aistudy/contracts";
+import { PracticeStudyBinding } from "../assistant/current-study-context";
+import type { LearningAttempt, ActivitySpecClientInit, LearningResume, TeachingActivity } from "@aistudy/contracts";
 
 const data = vi.hoisted(() => ({
+  attempt: null as LearningAttempt | null,
   course: { id: "11111111-1111-4111-8111-111111111111", title: "线性代数", archivedAt: null as string | null },
   activity: { id: "22222222-2222-4222-8222-222222222222", courseId: "11111111-1111-4111-8111-111111111111",
     workspaceId: "33333333-3333-4333-8333-333333333333", ownerUserId: "44444444-4444-4444-8444-444444444444",
@@ -40,20 +42,24 @@ vi.mock("../teaching/teaching-workspace", async () => {
       data.useRealContinueEntry ? <actual.TeachingContinueEntry {...props} /> : <MockTeachingContinueEntry {...props} />,
   };
 });
-vi.mock("../learning/attempt-form", () => ({ LearningAttemptForm: (props: { initialFocus?: { skillLabel: string; requirementKey: string | null } }) => {
+vi.mock("../learning/attempt-form", () => ({ LearningAttemptForm: (props: { onAskAttempt?: (attempt: LearningAttempt) => void; initialFocus?: { skillLabel: string; requirementKey: string | null } }) => {
   data.practiceProps(props);
   useEffect(() => { data.practiceMount(); }, []);
-  return createElement("textarea", { "aria-label": "练习原答", defaultValue: "" });
+  return <><textarea aria-label="练习原答" />{data.attempt && <>
+    <PracticeStudyBinding courseId={data.course.id} attempt={data.attempt} />
+    <button onClick={() => props.onAskAttempt?.(data.attempt!)}>问本题</button>
+  </>}</>;
 } }));
 vi.mock("../assistant/conversation-companion", () => ({ OriginalConversationSlot: ({ conversationId }: { conversationId: string }) => <textarea aria-label="原对话记录" data-original-conversation={conversationId} defaultValue="原对话" /> }));
 
-vi.mock("../assistant/assistant-session", () => ({ AssistantSession: () => <textarea aria-label="课前工具草稿" /> }));
+vi.mock("../assistant/assistant-session", () => ({ AssistantSession: ({ entry }: { entry: { learningAttempt?: LearningAttempt } }) => <textarea aria-label="课前工具草稿" data-bound={entry.learningAttempt?.id} /> }));
 import { CourseStudyWorkspace } from "./course-study-workspace";
 import { openCourseStudy } from "./course-study-entry";
 
 let host: HTMLDivElement;
 let root: Root;
 beforeEach(() => {
+  data.attempt = null;
   data.course.archivedAt = null;
   data.useRealContinueEntry = false;
   data.useRealCourseBundle = false;
@@ -73,6 +79,14 @@ async function click(label: string) {
   const button = [...host.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent === label)!;
   await act(async () => button.click());
 }
+
+it("keeps Today's selected predecessor through the mounted course workspace", async () => {
+  const after = "55555555-5555-4555-8555-555555555555";
+  vi.mocked(openCourseStudy).mockResolvedValueOnce({ kind: "practice" });
+  await act(async () => root.render(<CourseStudyWorkspace courseId={data.course.id} after={after}
+    teachingEnabled teachingCompileEnabled sourceIds={[]} timeZone="Asia/Shanghai" />));
+  expect(vi.mocked(openCourseStudy).mock.lastCall?.[1]).toMatchObject({ after, courseId: data.course.id });
+});
 
 it("resumes and allows answers while the independently retried materials list is failing", async () => {
   data.useRealCourseBundle = true;
@@ -97,6 +111,8 @@ it("resumes and allows answers while the independently retried materials list is
   await click("资料");
   expect(host.textContent).toContain("材料暂时无法读取");
   expect(host.querySelector('[aria-label="讲解原答"]')?.closest("[hidden],[inert]")).toBeNull();
+  expect(host.querySelector('[aria-label="课程学习台"]')?.getAttribute("data-density")).toBe("comfortable");
+  expect(host.querySelector("[data-skin]")).toBeNull();
   await click("提交作答");
   expect(data.submitAnswer).toHaveBeenCalledExactlyOnceWith("讲解中的步骤");
   await click("刷新状态");
@@ -195,6 +211,25 @@ it("keeps fallback practice and teaching surfaces mounted while the lesson is no
   expect(data.teachingMount).toHaveBeenCalledOnce();
   expect(data.practiceMount).toHaveBeenCalledOnce();
   expect(api.getTeachingResume).toHaveBeenCalledOnce();
+});
+
+it("opens the current attempt from practice and releases its tutoring context when returning to the lesson", async () => {
+  const original = window.location.href;
+  window.history.replaceState(null, "", `/opening/courses/${data.course.id}/study`);
+  data.attempt = { id: data.activity.id, courseId: data.course.id } as LearningAttempt;
+  const api = { getTeachingResume: vi.fn(async () => fullResume({ generateStatus: "ready" })) } as unknown as OpeningApi;
+  try {
+    await act(async () => root.render(<CourseStudyWorkspace courseId={data.course.id} teachingEnabled teachingCompileEnabled
+      originalConversationId="55555555-5555-4555-8555-555555555555" sourceIds={[]} timeZone="Asia/Shanghai" api={api} />));
+    await click("独立练习");
+    await click("问本题");
+    const editor = host.querySelector('[data-bound]');
+    expect(editor?.getAttribute("data-bound")).toBe(data.attempt.id);
+    expect(editor?.closest("[hidden],[inert]")).toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="关闭学习工具"]')!.click());
+    await click("返回讲解");
+    expect(host.querySelector('[data-bound]')).toBeNull();
+  } finally { window.history.replaceState(null, "", original); }
 });
 
 it("passes the original conversation into the route next control", async () => {

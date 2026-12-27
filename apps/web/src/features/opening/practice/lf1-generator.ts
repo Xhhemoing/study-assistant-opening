@@ -139,14 +139,18 @@ export function pickNextLF1Variant(excludeIds: readonly string[] = []): LF1Probl
   return buildLF1Problem(3, 2);
 }
 
-/** Generate an L3 worked example strictly distinct in parameters AND final answer. */
+// Retests can be booked before the hint is opened. Demonstrations use the same
+// solver but neither their prompts nor their results occur in a practice rotation.
+const LF1_EXAMPLES = [buildLF1Problem(6, 8), buildLF1Problem(-6, -8)];
+
+function workedExample<T>(pool: readonly T[], eligible: (item: T) => boolean): T {
+  const example = pool.find(eligible);
+  if (!example) throw new Error("No distinct worked example in the demonstration set");
+  return example;
+}
+
 export function buildDistinctL3Sibling(base: LF1ProblemRecord): LF1ProblemRecord {
-  for (const [a, b] of CURATED_ROTATION) {
-    if (a !== base.a && b !== base.b && a + b !== base.answer && b !== 0) {
-      return buildLF1Problem(a, b);
-    }
-  }
-  return buildLF1Problem(base.a === 2 ? -1 : 2, base.b === 4 ? 5 : 4);
+  return workedExample(LF1_EXAMPLES, ex => ex.b !== base.b && ex.answer !== base.answer);
 }
 
 type PageEventSpec = PageRow["event"];
@@ -751,11 +755,14 @@ function formatLinearPretty(coef: number, constant: number): string {
   return `${xPart}${constant > 0 ? " + " : " − "}${Math.abs(constant)}`;
 }
 
-function buildLF2Catalog(): readonly LF2ProblemRecord[] {
+function buildLF2Catalog(use: "practice" | "example" = "practice"): readonly LF2ProblemRecord[] {
   const records: LF2ProblemRecord[] = [];
+  const prefix = use === "example" ? "example_" : "";
   // 24 Non-0/0 L'Hopital Trap variants (lf2_trap_0..23):
   // Classic trap: denominator & numerator are non-zero at x -> a, so L'Hopital gives WRONG value N'(a)/D'(a)!
-  const trapSpecs: readonly [number, number, number, number, number][] = [
+  const trapSpecs: readonly [number, number, number, number, number][] = use === "example" ? [
+    [1, 2, 1, 2, 5], [0, 1, 2, 1, 7],
+  ] : [
     [0, 2, 1, 1, 2],   // (2x + 1)/(x + 2) at x->0: true 1/2, illegal L'Hopital 2
     [0, 3, 2, 1, 4],   // (3x + 2)/(x + 4) at x->0: true 1/2, illegal L'Hopital 3
     [1, 3, 1, 2, 1],   // (3x + 1)/(2x + 1) at x->1: true 4/3, illegal L'Hopital 3/2
@@ -793,7 +800,7 @@ function buildLF2Catalog(): readonly LF2ProblemRecord[] {
     const sourceAscii = `(${numAscii})/(${denAscii})`;
     const wrongStep = `${c1}/${d1}`;
     records.push({
-      problemId: `lf2_trap_${idx}`,
+      problemId: `${prefix}lf2_trap_${idx}`,
       kind: "non_zero_lhopital_trap",
       a,
       answerRational,
@@ -819,7 +826,9 @@ function buildLF2Catalog(): readonly LF2ProblemRecord[] {
   // 24 Order-2 0/0 Rational Variants (lf2_order2_0..23):
   // ((x - a)(x + b)) / ((x - a)(x + d)) where a+d != 0, b != d, a+b != 0
   // Accepts BOTH factoring ((x+b)/(x+d)) AND valid L'Hopital ((2x+b-a)/(2x+d-a))!
-  const order2Specs: readonly [number, number, number][] = [
+  const order2Specs: readonly [number, number, number][] = use === "example" ? [
+    [2, 1, 5], [1, 3, 6],
+  ] : [
     [2, 3, 1],   // (x^2 + x - 6)/(x^2 - x - 2) at x->2: 5/3
     [1, 4, 2],   // (x^2 + 3x - 4)/(x^2 + x - 2) at x->1: 5/3
     [3, 1, 2],   // (x^2 - 2x - 3)/(x^2 - x - 6) at x->3: 4/5
@@ -864,7 +873,7 @@ function buildLF2Catalog(): readonly LF2ProblemRecord[] {
     const wrongLimit = wrongDenVal !== 0 ? formatFraction(wrongNumVal, wrongDenVal) : "1";
     const answerRational = formatFraction(a + b, a + d);
     records.push({
-      problemId: `lf2_order2_${idx}`,
+      problemId: `${prefix}lf2_order2_${idx}`,
       kind: "order2_rational_0_over_0",
       a,
       answerRational,
@@ -890,6 +899,7 @@ function buildLF2Catalog(): readonly LF2ProblemRecord[] {
 }
 
 export const LF2_ALL_PROBLEMS: readonly LF2ProblemRecord[] = buildLF2Catalog();
+const LF2_EXAMPLES = buildLF2Catalog("example");
 
 export function resolveLF2ById(problemId?: string): LF2ProblemRecord {
   if (problemId) {
@@ -913,14 +923,12 @@ export function pickNextLF2Variant(excludeIds: readonly string[] = []): LF2Probl
 }
 
 export function buildDistinctLF2Sibling(base: LF2ProblemRecord): LF2ProblemRecord {
-  const found = LF2_ALL_PROBLEMS.find(
+  return workedExample(LF2_EXAMPLES,
     item =>
       item.kind === base.kind &&
-      item.problemId !== base.problemId &&
       item.a !== base.a &&
       item.answerRational !== base.answerRational,
   );
-  return found ?? LF2_ALL_PROBLEMS.find(item => item.problemId !== base.problemId) ?? base;
 }
 
 export function buildLF2SamplePaperDraft(p: LF2ProblemRecord): SamplePaperDraft {
@@ -972,10 +980,12 @@ export type LF3ProblemRecord = Readonly<{
   conceptLabel: string;
 }>;
 
-function buildLF3Catalog(): readonly LF3ProblemRecord[] {
+function buildLF3Catalog(use: "practice" | "example" = "practice"): readonly LF3ProblemRecord[] {
   // 36 parameterized radical rationalization 0/0 limits: lim(x->a) (sqrt(k*x + b) - c) / (m*(x - a))
   // Guaranteed: k*a + b = c^2, c in {1,2,3,4}, k in {1,2,3}, m in {1,2}, exact limit = k/(2*m*c)
-  const specs: readonly [number, number, number, number][] = [
+  const specs: readonly [number, number, number, number][] = use === "example" ? [
+    [1, 1, 4, 2], [-2, 3, 4, 2],
+  ] : [
     // [a, k, c, m]
     [0, 1, 2, 1],  // (sqrt(x+4) - 2)/x -> 1/4 (classic textbook benchmark)
     [0, 2, 2, 1],  // (sqrt(2x+4) - 2)/x -> 1/2 (tests k=2 retention)
@@ -1037,7 +1047,7 @@ function buildLF3Catalog(): readonly LF3ProblemRecord[] {
     const wrongForgotDenLimit = formatFraction(k, m);
     const answerRational = formatFraction(k, 2 * m * c);
     return {
-      problemId: `lf3_rad_${idx}`,
+      problemId: `${use === "example" ? "example_" : ""}lf3_rad_${idx}`,
       a,
       k,
       b,
@@ -1064,6 +1074,7 @@ function buildLF3Catalog(): readonly LF3ProblemRecord[] {
 }
 
 export const LF3_ALL_PROBLEMS: readonly LF3ProblemRecord[] = buildLF3Catalog();
+const LF3_EXAMPLES = buildLF3Catalog("example");
 
 export function resolveLF3ById(problemId?: string): LF3ProblemRecord {
   if (problemId) {
@@ -1082,13 +1093,11 @@ export function pickNextLF3Variant(excludeIds: readonly string[] = []): LF3Probl
 }
 
 export function buildDistinctLF3Sibling(base: LF3ProblemRecord): LF3ProblemRecord {
-  const found = LF3_ALL_PROBLEMS.find(
+  return workedExample(LF3_EXAMPLES,
     item =>
-      item.problemId !== base.problemId &&
       item.a !== base.a &&
       item.answerRational !== base.answerRational,
   );
-  return found ?? LF3_ALL_PROBLEMS.find(item => item.problemId !== base.problemId) ?? base;
 }
 
 export function buildLF3SamplePaperDraft(p: LF3ProblemRecord): SamplePaperDraft {

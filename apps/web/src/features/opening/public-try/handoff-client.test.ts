@@ -209,6 +209,27 @@ it("guards against stale PUT overwrites and stale POST deletions of newer receip
   expect(readStoredTryHandoff({ challenge: "limit", step: 0 })).toBe("newer.token");
 });
 
+it.each(["other", "same", "settled", "reason", "reset", "blocked"] as const)(
+  "does not redeem a slow recovery over a newer attempt (%s)", async change => {
+    const attemptKey = "opening:public-try:v1";
+    const expected = { challenge: "os_vm_tlb", step: 0 };
+    window.sessionStorage.setItem(attemptKey, JSON.stringify({ ...expected, reason: 0 }));
+    const newer = change === "other" ? { challenge: "matrix", step: 1, receipt: "new.other" }
+      : change === "same" ? { ...expected, receipt: "new.same" }
+      : change === "settled" ? { ...expected, settled: true } : null;
+    const run = vi.fn().mockImplementationOnce(async () => {
+      if (newer) window.sessionStorage.setItem(handoffStorageKey, JSON.stringify(newer));
+      if (change === "reason") window.sessionStorage.setItem(attemptKey, JSON.stringify({ ...expected, reason: 1 }));
+      if (change === "reset") window.sessionStorage.removeItem(attemptKey);
+      if (change === "blocked") vi.spyOn(Storage.prototype, "getItem").mockImplementationOnce(() => { throw new Error("unreadable"); });
+      return Response.json({ receipt: "old.recovered" }, { status: 201 });
+    }).mockResolvedValue(new Response("{}", { status: 201 }));
+    expect.soft(await redeemStoredTryHandoff(expected, run)).toBe(change === "blocked" ? "failed" : "none");
+    expect.soft(run.mock.calls.map(([, init]) => init.method)).toEqual(["PUT"]);
+    expect(window.sessionStorage.getItem(handoffStorageKey)).toBe(newer ? JSON.stringify(newer) : null);
+  },
+);
+
 it("recovers and redeems a saved wrong attempt once, prevents duplicate save on reload, and preserves retry after 503", async () => {
   window.sessionStorage.setItem(
     "opening:public-try:v1",

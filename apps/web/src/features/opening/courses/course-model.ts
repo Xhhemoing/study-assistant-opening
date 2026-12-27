@@ -32,5 +32,5 @@ export function normalizeCourseSlug(value: string): string {
 }
 
 export function coursePath(id: string): string {
-  return `/learn/courses/${encodeURIComponent(id)}`;
+  return `/opening/courses/${encodeURIComponent(id)}`;
 }

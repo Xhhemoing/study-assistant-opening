@@ -11,7 +11,7 @@ import {
   readTurnMisconceptionMemoryStatus, turnHasMisconceptionMemoryDependencies, turnUsesInactiveMisconception,
 } from "./v3-bitemporal-misconception-memory";
 import { systemQueryReceiptSchema } from "@aistudy/contracts";
-import { tutorFailureForDisplay, TUTOR_FAILURE_MESSAGE, TUTOR_UNKNOWN_MESSAGE, TUTOR_CANCELLED_MESSAGE, PAGE_CITATION_CLARIFY_MESSAGE } from "@aistudy/domain";
+import { resolveStrategyTemplate, tutorFailureForDisplay, TUTOR_FAILURE_MESSAGE, TUTOR_UNKNOWN_MESSAGE, TUTOR_CANCELLED_MESSAGE, PAGE_CITATION_CLARIFY_MESSAGE } from "@aistudy/domain";
 import type {
   Citation,
   ConversationCreateInput,
@@ -711,6 +711,7 @@ export function createOpeningConversationRepository(sql: Sql) {
             ...(querySystem ? { querySystem: true as const } : {}),
             ...(input.contextAnchor ? { contextAnchor: input.contextAnchor } : {}),
             ...(intentPurpose ? { purpose: intentPurpose } : {}),
+            ...(!examReplay && resolveStrategyTemplate(input.strategyTemplateId).discussionRounds ? { strategyTemplateId: input.strategyTemplateId } : {}),
             ...(kind !== "legacy_exam" && examReplay ? { strategyTemplateId: input.strategyTemplateId ?? null, examRequest: examReplay.requested } : {}),
           };
         };

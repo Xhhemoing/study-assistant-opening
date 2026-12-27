@@ -9,7 +9,7 @@ import type {
   ProblemEnvelope,
   WorkbenchDraftMode,
 } from "../workbench-contract";
-import type { PersistedDraftSnapshot, WorkbenchLoopState } from "../workbench-local-store";
+import { hasActiveAssistLock, type PersistedDraftSnapshot, type WorkbenchLoopState } from "../workbench-local-store";
 
 export type CustomPhotoDraft = Readonly<{
   url: string;
@@ -56,6 +56,7 @@ export function useWorkbenchDraft({
   const [cs408TcpInvalid, setCs408TcpInvalid] = useState(false);
   const [restoredDraftNotice, setRestoredDraftNotice] = useState(false);
   const draftDirtyRef = useRef(false);
+  const continuingDraft = useRef(false);
 
   const syncTypedPresetForProblem = useCallback((env: ProblemEnvelope, preset: StepListPresetKind = "sign-slip") => {
     const mp = env.mathPrompt;
@@ -81,6 +82,7 @@ export function useWorkbenchDraft({
       setTypedHistory({ undo: [], redo: [] });
       setCs408TcpInvalid(false);
       setIpadInkMode(false);
+      continuingDraft.current = restoreSnapshot?.problemId === env.problemId;
       if (restoreSnapshot && restoreSnapshot.problemId === env.problemId) {
         setDraftMode(restoreSnapshot.draftMode);
         setIpadInkMode(restoreSnapshot.draftMode === "ipad_ink");
@@ -130,11 +132,18 @@ export function useWorkbenchDraft({
       updatedAt: Date.now(),
     };
     const cid = courseForSubject(problem.subject);
-    commitLoopUpdate(prev => ({
-      ...prev,
-      draftSnapshot: snap,
-      courseDraftSnapshots: { ...(prev.courseDraftSnapshots ?? {}), [cid]: snap },
-    }));
+    const continuing = continuingDraft.current;
+    continuingDraft.current = true;
+    commitLoopUpdate(prev => {
+      const old = prev.courseDraftSnapshots?.[cid] ?? prev.draftSnapshot;
+      const reviewed = continuing && old?.problemId === snap.problemId && old.practiceOnly;
+      const next = reviewed || hasActiveAssistLock(prev, snap.problemId) ? { ...snap, practiceOnly: true as const } : snap;
+      return {
+        ...prev,
+        draftSnapshot: next,
+        courseDraftSnapshots: { ...prev.courseDraftSnapshots, [cid]: next },
+      };
+    });
   }, [problem, draftMode, ipadInkMode, typedSteps, limitValue, cs408Claims, cs408TcpClaims, commitLoopUpdate, loopHydratedRef]);
 
   const samplePaperLines = useMemo(() => {

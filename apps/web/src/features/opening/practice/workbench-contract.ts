@@ -284,6 +284,7 @@ export type VerifyWorkbenchResponse = Readonly<{
   attemptRevision: number;
   /** Server receipt time of the original submission, also on a retry. */
   submittedAtMs?: number;
+  retest?: Readonly<{ followUpProblemId: string; dueAtMs: number; nodeId: string; conceptTitle: string }>;
   finding: LF1Finding;
   hintState: HintPublicState;
   canEarnSolidMastery: boolean;

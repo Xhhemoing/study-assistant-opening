@@ -13,8 +13,8 @@ export type LocalDayBounds = {
 
 const LOCAL_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
-function partsAt(date: Date, timeZone: string): string {
-  const parts = new Intl.DateTimeFormat("en-GB", {
+function wallClockFormat(timeZone: string): Intl.DateTimeFormat {
+  return new Intl.DateTimeFormat("en-GB", {
     timeZone,
     year: "numeric",
     month: "2-digit",
@@ -22,7 +22,11 @@ function partsAt(date: Date, timeZone: string): string {
     hour: "2-digit",
     minute: "2-digit",
     hourCycle: "h23",
-  }).formatToParts(date).reduce<Record<string, string>>((all, part) => {
+  });
+}
+
+function partsAt(date: Date, formatter: Intl.DateTimeFormat): string {
+  const parts = formatter.formatToParts(date).reduce<Record<string, string>>((all, part) => {
     all[part.type] = part.value;
     return all;
   }, {});
@@ -34,14 +38,16 @@ export function zonedLocalInstant(local: string, timeZone: string): Date {
   const wall = Date.parse(`${local}Z`);
   if (!Number.isFinite(wall)) throw new RangeError(`invalid local date/time: ${local}`);
   const offsets = new Set<number>();
+  // All offset samples and candidate instants are in the same zone.
+  const formatter = wallClockFormat(timeZone);
   for (let hour = -48; hour <= 48; hour += 6) {
     const sample = new Date(wall + hour * 3_600_000);
-    const displayed = partsAt(sample, timeZone);
+    const displayed = partsAt(sample, formatter);
     offsets.add(Date.parse(`${displayed}Z`) - sample.getTime());
   }
   const matches = [...offsets]
     .map((offset) => new Date(wall - offset))
-    .filter((date) => partsAt(date, timeZone) === local);
+    .filter((date) => partsAt(date, formatter) === local);
   if (matches.length === 0) {
     throw new RangeError(`nonexistent DST or invalid local time: ${local} in ${timeZone}`);
   }

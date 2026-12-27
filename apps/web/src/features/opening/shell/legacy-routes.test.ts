@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { openingAliasHref } from "./legacy-routes";
+import { openingAliasHref, workspaceFromTry } from "./legacy-routes";
 
 describe("retained route aliases", () => {
   it("preserves duplicate filters and pinned source positions", () => {
@@ -11,6 +11,11 @@ describe("retained route aliases", () => {
     expect(url.searchParams.get("page")).toBe("3");
     expect(url.searchParams.get("empty")).toBe("");
   });
+  it("keeps a pinned page but never starts an automatic task from a retired demo tab", () => {
+    const search = { tab: "agent", source: "src", page: "2", analyze: "1", arbitrary: "no", run: "run", qr: "qr" };
+    expect(workspaceFromTry(search, true)).toBe("/opening/agent?source=src&page=2");
+  });
+
   it("encodes return addresses as data and keeps an empty alias simple", () => {
     const target = "/opening/courses/course-a?tab=progress&task=task-a";
     expect(new URL(openingAliasHref("/opening/settings", { returnTo: target }), "https://study.invalid").searchParams.get("returnTo")).toBe(target);

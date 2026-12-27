@@ -47,6 +47,11 @@ afterEach(async () => {
 async function render(next = client) { await act(async () => root.render(createElement(CardReviewView, { client: next }))); }
 function card() { return container.querySelector<HTMLButtonElement>('button[aria-pressed]')!; }
 function gradeButton() { return Array.from(container.querySelectorAll("button")).find(button => button.textContent === "记得")!; }
+async function saveSelected() {
+  const save = container.querySelector<HTMLButtonElement>("[data-primary-action]")!;
+  expect(save.textContent).toBe("保存回忆情况");
+  await act(async () => { save.click(); save.click(); });
+}
 async function reveal() { await act(async () => card().click()); }
 async function tick(ms = 200) { await act(async () => vi.advanceTimersByTimeAsync(ms)); }
 
@@ -59,6 +64,8 @@ it("waits for a confirmed grade before sliding left, then raises the next card w
     card().dispatchEvent(new KeyboardEvent("keydown", { key: "3", bubbles: true }));
     card().dispatchEvent(new KeyboardEvent("keydown", { key: "3", bubbles: true }));
   });
+  expect(grade).not.toHaveBeenCalled();
+  await saveSelected();
   expect(grade).toHaveBeenCalledTimes(1);
   expect(vibrate).not.toHaveBeenCalled();
   expect(container.querySelector('[data-card-transition="exit"]')).toBeNull();
@@ -80,12 +87,12 @@ it("waits for a confirmed grade before sliding left, then raises the next card w
 it("keeps a failed grade on the same card without feedback, and retries with the same intent key", async () => {
   grade.mockRejectedValueOnce(new Error("offline"));
   await render(); await reveal();
-  await act(async () => gradeButton().click());
+  await act(async () => gradeButton().click()); await saveSelected();
   expect(container.textContent).toContain("评分保存失败");
   expect(card().textContent).toContain("答案 a");
   expect(vibrate).not.toHaveBeenCalled();
   expect(container.querySelector('[data-card-transition="exit"]')).toBeNull();
-  await act(async () => gradeButton().click());
+  await act(async () => gradeButton().click()); await saveSelected();
   expect(grade.mock.calls[1]?.[0]).toEqual(grade.mock.calls[0]?.[0]);
   expect(vibrate).toHaveBeenCalledTimes(1);
   await tick();
@@ -96,7 +103,7 @@ it.each(["user", "system"])("advances immediately without haptics or an exit tra
   if (preference === "user") document.documentElement.dataset.motion = "reduce";
   else vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: true })));
   await render(); await reveal();
-  await act(async () => gradeButton().click());
+  await act(async () => gradeButton().click()); await saveSelected();
   expect(card().textContent).toContain("题目 b");
   expect(card().disabled).toBe(false);
   expect(container.querySelector('[data-card-transition="exit"]')).toBeNull();
@@ -107,7 +114,7 @@ it("does not animate or pulse for a late grade from a superseded queue", async (
   let confirm!: (value: GradeReviewResponse) => void;
   grade.mockImplementationOnce(() => new Promise(resolve => { confirm = resolve; }));
   await render(); await reveal();
-  await act(async () => gradeButton().click());
+  await act(async () => gradeButton().click()); await saveSelected();
   await render({ ...client, listDue: vi.fn().mockResolvedValue([item("replacement")]) });
   await act(async () => confirm(result));
   expect(card().textContent).toContain("题目 replacement");
@@ -118,7 +125,7 @@ it("does not animate or pulse for a late grade from a superseded queue", async (
 it("finishes the last card after its confirmed exit and emits one success pulse", async () => {
   await render({ ...client, listDue: vi.fn().mockResolvedValue([item("last")]) });
   await reveal();
-  await act(async () => gradeButton().click());
+  await act(async () => gradeButton().click()); await saveSelected();
   expect(container.textContent).not.toContain("这组记忆卡片已经处理完毕");
   await tick();
   expect(container.textContent).toContain("这组记忆卡片已经处理完毕");
@@ -132,10 +139,10 @@ it("notifies the mixed queue only after a saved grade and keeps navigation busy 
   grade.mockRejectedValueOnce(new Error("offline"));
   await act(async () => root.render(createElement(CardReviewView, { client, onGraded, onBusyChange })));
   await reveal();
-  await act(async () => gradeButton().click());
+  await act(async () => gradeButton().click()); await saveSelected();
   expect(onGraded).not.toHaveBeenCalled();
   expect(onBusyChange.mock.calls.map(call => call[0])).toEqual([true, false]);
-  await act(async () => gradeButton().click());
+  await act(async () => gradeButton().click()); await saveSelected();
   expect(onGraded).not.toHaveBeenCalled();
   expect(onBusyChange).toHaveBeenLastCalledWith(true);
   await tick();
@@ -171,7 +178,7 @@ it("releases busy=false when an in-flight grade is interrupted by queue refresh 
 
   await act(async () => root.render(createElement(CardReviewView, { client, onBusyChange, onGraded })));
   await reveal();
-  await act(async () => gradeButton().click());
+  await act(async () => gradeButton().click()); await saveSelected();
   expect(onBusyChange).toHaveBeenLastCalledWith(true);
 
   // Interrupt the in-flight grade with a replacement client refresh: busy=true must be released immediately.
@@ -194,7 +201,7 @@ it("releases busy=false when an in-flight grade is interrupted by queue refresh 
   // Failing an "again" grade rolls back cleanly without writing lastGrade or advancing.
   await reveal();
   const againBtn = Array.from(container.querySelectorAll("button")).find(btn => btn.textContent === "重来")!;
-  await act(async () => againBtn.click());
+  await act(async () => againBtn.click()); await saveSelected();
   expect(container.textContent).toContain("评分保存失败");
   expect(container.textContent).not.toContain("上一张回忆情况已保存");
   expect(card().textContent).toContain("答案 x");
@@ -203,7 +210,7 @@ it("releases busy=false when an in-flight grade is interrupted by queue refresh 
   // Unmounting while a retry grade is in flight also releases busy=false cleanly.
   let neverResolves!: (value: GradeReviewResponse) => void;
   againFailGrade.mockImplementationOnce(() => new Promise(resolve => { neverResolves = resolve; }));
-  await act(async () => againBtn.click());
+  await act(async () => againBtn.click()); await saveSelected();
   expect(onBusyChange).toHaveBeenLastCalledWith(true);
   await act(async () => root.unmount());
   expect(onBusyChange).toHaveBeenLastCalledWith(false);

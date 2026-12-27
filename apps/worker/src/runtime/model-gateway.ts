@@ -121,6 +121,12 @@ export function resolveTutorFallbackModel(sql: Sql, scope: Scope, mode: TutorMod
   return resolveFallbackTaskModel(sql, scope, tutorModelTask(mode));
 }
 
+/** Two catalogue aliases of the same model are not two independent participants. */
+export function distinctTutorModels(primary: ResolvedTaskModel, reviewer: ResolvedTaskModel) {
+  const name = (model: ResolvedTaskModel) => model.modelSnapshot.modelName.trim().toLowerCase().split("/").at(-1);
+  return primary.modelSnapshot.id !== reviewer.modelSnapshot.id && name(primary) !== name(reviewer);
+}
+
 export type DbGatewayOptions = {
   firewall?: OpeningMonthlyFirewallRepository;
   env?: NodeJS.ProcessEnv;
@@ -302,6 +308,8 @@ export async function callMath1TutorGateway(input: {
   operationId: string;
   systemPrompt: string;
   userPrompt: string;
+  learnerQuestion?: string;
+  outputFormat?: "json";
   maxOutputTokens?: number;
   timeoutMs?: number;
   gatewayOptions?: DbGatewayOptions;
@@ -316,7 +324,7 @@ export async function callMath1TutorGateway(input: {
     chunks: [],
     imageParts: [],
     mediaCapability: "text_only" as const,
-    outputFormat: "markdown" as const,
+    outputFormat: input.outputFormat ?? "markdown" as const,
     maxOutputTokens: input.maxOutputTokens ?? 450,
     ...(input.explanationContract ? { explanationContract: input.explanationContract } : {}),
   };
@@ -340,6 +348,7 @@ export async function callMath1TutorGateway(input: {
       if (text.length > 0 && input.explanationContract) {
         const enforced = await enforceExplanationComplianceOnce({
           draftText: text,
+          question: input.learnerQuestion,
           contract: input.explanationContract,
           mode,
           hintLeadFallback: input.hintLeadFallback,
@@ -355,7 +364,7 @@ export async function callMath1TutorGateway(input: {
                 chunks: [],
                 imageParts: [],
                 mediaCapability: "text_only",
-                outputFormat: "markdown",
+                outputFormat: repairPrompt.outputFormat,
                 maxOutputTokens: repairPrompt.maxOutputTokens,
               },
               signal: controller.signal,
@@ -395,6 +404,7 @@ export async function callMath1TutorGateway(input: {
     if (text.length > 0 && input.explanationContract) {
       const enforced = await enforceExplanationComplianceOnce({
         draftText: text,
+        question: input.learnerQuestion,
         contract: input.explanationContract,
         mode,
         hintLeadFallback: input.hintLeadFallback,
@@ -407,7 +417,7 @@ export async function callMath1TutorGateway(input: {
               chunks: [],
               imageParts: [],
               mediaCapability: "text_only",
-              outputFormat: "markdown",
+              outputFormat: repairPrompt.outputFormat,
               maxOutputTokens: repairPrompt.maxOutputTokens,
             },
             controller.signal,

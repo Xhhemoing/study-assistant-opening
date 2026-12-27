@@ -19,7 +19,11 @@ export function groupReviewTasks(tasks: TaskItem[], now: number): ReviewTaskGrou
     else if (availableAt && Date.parse(availableAt) > now) groups.upcoming.push(item);
     else groups.ready.push(item);
   }
-  const priority = (a: ReviewTask, b: ReviewTask) => b.task.priority - a.task.priority || a.task.id.localeCompare(b.task.id);
+  const priority = (a: ReviewTask, b: ReviewTask) =>
+    Number(b.kind === "retest") - Number(a.kind === "retest")
+    || b.task.priority - a.task.priority
+    || (a.availableAt ? Date.parse(a.availableAt) : Number.POSITIVE_INFINITY) - (b.availableAt ? Date.parse(b.availableAt) : Number.POSITIVE_INFINITY)
+    || a.task.id.localeCompare(b.task.id);
   groups.ready.sort(priority);
   groups.upcoming.sort((a, b) => Date.parse(a.availableAt!) - Date.parse(b.availableAt!) || priority(a, b));
   return groups;

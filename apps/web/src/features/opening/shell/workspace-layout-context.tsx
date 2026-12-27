@@ -3,10 +3,12 @@
 import { createContext, useContext } from "react";
 import { getVerifiedSessionNamespace } from "../../auth/session-identity";
 import { validConversationId } from "../assistant/conversation-links";
+import { parseCourseStudyPracticeEntry } from "../courses/course-study-query";
 
 export type ActiveOpeningContext = {
   courseId?: string;
   sourceId?: string;
+  studyHref?: string;
 };
 
 export const ACTIVE_OPENING_CONTEXT_KEY = "aistudy:opening:active-context:v1";
@@ -21,15 +23,54 @@ export function activeOpeningContextStorageKey(namespace?: string | null): strin
   return `${ACTIVE_OPENING_CONTEXT_KEY}:${resolved}`;
 }
 
+// Rebuild the receiver's location, never replay an entire URL or the "after" action.
+function studyLocation(courseId: string, href: string): string | undefined {
+  const base = `/opening/courses/${courseId}/study`;
+  const [path, search] = href.split("#", 1)[0]!.split(/\?(.*)/, 2);
+  const span = path === `${base}/span`;
+  if (path !== base && !span && path !== `${base}/matrix`) return;
+  const input = new URLSearchParams(search);
+  const query = new URLSearchParams();
+  const ids = span ? ["lesson", "retest"] : path === base ? ["activity", "task", "retest", "block", "sourceId"] : [];
+  const fields = path === base ? ["mode", "exercise", "variant", "sourceVersion", "skillLabel", "requirementKey", "contentVersion"] : [];
+  for (const [name, value] of input) {
+    if (name !== "conversation" && !ids.includes(name) && !fields.includes(name)) continue;
+    if (query.has(name) || (!fields.includes(name) && !isValidContextUuid(value))) return;
+    query.set(name, value);
+  }
+  if (path === base) {
+    if (input.has("after") || !["activity", "task", "retest", "mode"].some(key => query.has(key))) return;
+    if (query.has("sourceVersion") && !query.has("sourceId")) return;
+    if (parseCourseStudyPracticeEntry(Object.fromEntries(query)).practiceEntryError) return;
+    if (query.has("block") || query.has("contentVersion")) {
+      if (!query.has("activity") || !query.has("block") || !/^[1-9]\d*$/.test(query.get("contentVersion") ?? "")) return;
+    }
+  }
+  return query.size ? `${path}?${query}` : path;
+}
+
 export function extractActiveOpeningContext(
   pathname: string,
-  searchParams: { get(name: string): string | null },
+  searchParams: URLSearchParams,
+  studyReturnTo?: string,
 ): ActiveOpeningContext {
   const result: ActiveOpeningContext = {};
   const courseMatch = /^\/opening\/courses\/([^/]+)(?:\/|$)/.exec(pathname);
   const pathCourse = courseMatch?.[1];
   if (pathCourse && pathCourse !== "new" && pathCourse !== "cartridges" && isValidContextUuid(pathCourse)) {
     result.courseId = pathCourse;
+    if (/\/study(?:\/(?:span|matrix))?$/.test(pathname)) {
+      const live = studyReturnTo && studyReturnTo.split("?")[0] === pathname ? studyLocation(pathCourse, studyReturnTo) : undefined;
+      result.studyHref = live ?? studyLocation(pathCourse, `${pathname}?${searchParams}`);
+      // Keep the task's admission checks even when the live unit adds a block anchor.
+      if (live && searchParams.has("task")) {
+        const url = new URL(live, "https://study.invalid");
+        if (url.searchParams.has("activity") || url.searchParams.has("retest")) {
+          url.searchParams.set("task", searchParams.get("task")!);
+          result.studyHref = studyLocation(pathCourse, url.pathname + url.search);
+        }
+      }
+    }
   } else {
     const queryCourse = searchParams.get("courseId");
     if (isValidContextUuid(queryCourse)) result.courseId = queryCourse;
@@ -51,11 +92,14 @@ export function mergeActiveOpeningContext(
   next: ActiveOpeningContext,
 ): ActiveOpeningContext {
   const courseId = next.courseId ?? prev.courseId;
-  const sourceId = next.sourceId ?? prev.sourceId;
-  if (courseId === prev.courseId && sourceId === prev.sourceId) return prev;
+  const sameCourse = courseId === prev.courseId;
+  const sourceId = next.sourceId ?? (sameCourse ? prev.sourceId : undefined);
+  const studyHref = "studyHref" in next ? next.studyHref : sameCourse ? prev.studyHref : undefined;
+  if (sameCourse && sourceId === prev.sourceId && studyHref === prev.studyHref) return prev;
   return {
     ...(courseId ? { courseId } : {}),
     ...(sourceId ? { sourceId } : {}),
+    ...(studyHref ? { studyHref } : {}),
   };
 }
 
@@ -66,10 +110,14 @@ export function readStoredActiveContext(namespace?: string | null): ActiveOpenin
   try {
     const raw = window.sessionStorage.getItem(key);
     if (!raw) return {};
-    const parsed = JSON.parse(raw) as { courseId?: unknown; sourceId?: unknown };
+    const parsed = JSON.parse(raw) as { courseId?: unknown; sourceId?: unknown; studyHref?: unknown };
     const result: ActiveOpeningContext = {};
     if (typeof parsed.courseId === "string" && isValidContextUuid(parsed.courseId)) {
       result.courseId = parsed.courseId;
+      if (typeof parsed.studyHref === "string") {
+        const href = studyLocation(parsed.courseId, parsed.studyHref);
+        if (href) result.studyHref = href;
+      }
     }
     if (typeof parsed.sourceId === "string" && isValidContextUuid(parsed.sourceId)) {
       result.sourceId = parsed.sourceId;
@@ -117,7 +165,7 @@ export function buildOpeningNavHref(baseHref: string, context?: ActiveOpeningCon
     if (context.sourceId) params.set("source", context.sourceId);
     return params.size ? `/opening/agent?${params.toString()}` : baseHref;
   }
-  if ((baseHref === "/opening/library" || baseHref === "/opening/review") && context.courseId) {
+  if (baseHref === "/opening/library" && context.courseId) {
     return `${baseHref}?courseId=${encodeURIComponent(context.courseId)}`;
   }
   return baseHref;

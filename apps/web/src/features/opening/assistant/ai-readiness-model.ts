@@ -31,10 +31,11 @@ export const AI_READINESS_CHECKLIST_SOFT_KEYS = new Set([
   "vision_model",
   "reconciled_unknown",
   "parser_ocr",
+  "material_backlog",
 ]);
 
 /** Deep link to advanced settings daily-budget section (hash already used by settings nav). */
-export const BUDGET_CONFIRM_HREF = "/opening/settings/advanced#daily-budget";
+export const BUDGET_CONFIRM_HREF = "/opening/settings/ai#daily-budget";
 
 /** Lead copy when hard-blocked by budget / no available model (cap/confirm). */
 export const BUDGET_CONFIRM_LEAD = "开启 AI 辅导前，先确认每日额度";

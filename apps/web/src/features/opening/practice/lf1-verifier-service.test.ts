@@ -21,6 +21,7 @@ import {
   matchCapturedProblem,
   normalizeMathExpression,
   normalizeRationalClaim,
+  planWorkbenchRetest,
   requestWorkbenchFormulaPeek,
   requestWorkbenchHint,
   splitPaperStepsAndLimit,
@@ -30,6 +31,31 @@ import { commitQrUploadImage, inspectQrUploadTicket, issueQrUploadTicket } from 
 import { compileHandoutStudyPack } from "./studio-local-store";
 
 describe("LF1 deterministic verifier, dual-gate stop-loss, 4-tier hints & honest ledger", () => {
+  it("keeps worked examples out of the entire retest pool, including reservations made before a hint", () => {
+    const bank = [...LF1_ALL_PARAMS.map(([a, b]) => buildLF1Problem(a, b)), ...LF2_ALL_PROBLEMS, ...LF3_ALL_PROBLEMS];
+    const stems = new Set(bank.map(p => `lim(x→${p.a}) (${p.numeratorPretty})/(${p.denominatorPretty})`));
+    const answers = new Set(bank.map(p => "answer" in p ? String(p.answer) : p.answerRational));
+    for (const { problemId: id } of bank) {
+      const subject = id.startsWith("lf1") ? "math_lf1" : id.startsWith("lf2") ? "math_lf2" : "math_lf3";
+      const start = createWorkbenchProblem({ subject, problemId: id });
+      const wrong = verifyWorkbenchSubmission({
+        sessionToken: start.sessionToken, draftMode: "typed", steps: ["x-2"], limitValue: "999",
+      });
+      expect(wrong.finding.kind).not.toBe("valid");
+      for (const token of [start.sessionToken, wrong.sessionToken]) {
+        const due = planWorkbenchRetest(token, 172800000);
+        const h1 = requestWorkbenchHint({ sessionToken: token, voluntaryNoIdea: true, nowMs: 1000 });
+        const h2 = requestWorkbenchHint({ sessionToken: h1.sessionToken, nowMs: 31000 });
+        const h3 = requestWorkbenchHint({ sessionToken: h2.sessionToken, nowMs: 61000 });
+        expect(planWorkbenchRetest(h3.sessionToken, due.dueAtMs)).toEqual(due);
+        const example = h3.hintState.hints[2]?.body.match(/(lim\(x→[^。]+)。.*得 ([^。]+)。$/);
+        if (!example) throw new Error("Missing worked solution for " + id);
+        expect(stems.has(example[1]!), id).toBe(false);
+        expect(answers.has(example[2]!), id).toBe(false);
+      }
+    }
+  });
+
   it("verifies all 176 LF1 variants (valid, skip-step, sign-slip first-error, domain-hole, unknown-barrier)", () => {
     expect(LF1_ALL_PARAMS).toHaveLength(176);
     for (const [a, b] of LF1_ALL_PARAMS) {

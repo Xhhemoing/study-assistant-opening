@@ -19,6 +19,7 @@ const mockListDue = vi.fn<OpeningCardsClient["listDue"]>();
 
 vi.mock("../../auth/session-identity", () => ({
   getVerifiedSessionNamespace: () => "verified-review-reentry-test",
+  getVerifiedSessionIdentity: () => ({ id: "review-owner", workspaceId: "review-workspace" }),
 }));
 
 vi.mock("../assistant/conversation-object-context", () => ({
@@ -170,6 +171,66 @@ afterEach(async () => {
   host.remove();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it.each(["all", "retests"] as const)("shows the same account's outstanding handout on %s without claiming completion", async tab => {
+  mockListDue.mockResolvedValue([]);
+  window.history.replaceState(null, "", "/opening/review?tab=" + tab);
+  let online = false;
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => online && url.endsWith("/math1-exam")
+    ? Response.json({ retests: [] }) : new Response(null, { status: 404 })));
+  const key = "aistudy.exam_pack.progress.v1:verified-review-reentry-test";
+  const pack = (title: string) => JSON.stringify({ pack: { resume: { title, vaultToken: "local" },
+    grades: { "exam-2": { variantPlan: { dueAt: Date.now() - 10, receipt: "a".repeat(64) } } } } });
+  localStorage.setItem(key, pack("本机的线代讲义"));
+  localStorage.setItem(key + "-other", pack("别人的复测"));
+  try {
+    await act(async () => root.render(<ReviewHub initialTab={tab} />));
+    expect(host.textContent).toContain("本机的线代讲义");
+    expect(host.textContent).toContain("开始 48 小时复测");
+    expect(host.textContent).not.toMatch(/别人的复测|今天到期的复习已完成|当前没有可开始的任务|暂时没有复测或补强/);
+    localStorage.removeItem(key);
+    await act(async () => { window.dispatchEvent(new StorageEvent("storage", { key })); });
+    expect(host.textContent).not.toContain("本机的线代讲义");
+    expect(host.textContent).toContain("未能同步");
+    expect(host.textContent).not.toContain("今天到期的复习已完成");
+    online = true;
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+    expect(host.textContent).toContain("今天到期的复习已完成");
+  } finally { localStorage.removeItem(key); localStorage.removeItem(key + "-other"); }
+});
+
+it("restores an account retest without a browser draft, then refreshes after another device finishes", async () => {
+  mockListDue.mockResolvedValue([]);
+  const retests = [{ title: "换设备的线代讲义", packId: "pack", itemId: "exam-1", retest: "assisted",
+    plan: { dueAt: Date.now() - 1, receipt: "b".repeat(64), synced: true } }];
+  const sync = vi.fn(async (_init: RequestInit) => Response.json({ retests }));
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) =>
+    url.endsWith("/math1-exam") ? sync(init) : new Response(null, { status: 404 })));
+  await act(async () => root.render(<ReviewHub initialTab="retests" />));
+  const request = sync.mock.calls[0]![0];
+  expect(new Headers(request.headers).get("x-opening-session-namespace")).toBe("review-owner:review-workspace");
+  expect(JSON.parse(String(request.body))).toEqual({ action: "sync_handout_retests", legacy: [] });
+  expect(host.textContent).toContain("换设备的线代讲义");
+  expect(host.textContent).toContain("上次看过提示");
+  expect(host.textContent).toContain("继续复测");
+  retests.length = 0;
+  await act(async () => { window.dispatchEvent(new Event("focus")); });
+  expect(host.textContent).not.toContain("换设备的线代讲义");
+  expect(host.textContent).toContain("今天到期的复习已完成");
+});
+
+it("hides the previous browser queue if the server rejects the current session", async () => {
+  mockListDue.mockResolvedValue([]);
+  const key = "aistudy.exam_pack.progress.v1:verified-review-reentry-test";
+  localStorage.setItem(key, JSON.stringify({ pack: { resume: { title: "上一账号的私有讲义", vaultToken: "local" },
+    grades: { "exam-1": { variantPlan: { dueAt: Date.now() - 1, receipt: "a".repeat(64) } } } } }));
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 401 })));
+  try {
+    await act(async () => root.render(<ReviewHub initialTab="retests" />));
+    expect(host.textContent).toContain("请重新登录后查看讲义复测");
+    expect(host.textContent).not.toMatch(/上一账号的私有讲义|今天到期的复习已完成/);
+  } finally { localStorage.removeItem(key); }
 });
 
 describe("ReviewHub backlog reentry triage persistence & honest error handling", () => {

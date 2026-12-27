@@ -59,13 +59,14 @@ export function clearStoredTryHandoff(): void {
   }
 }
 
-function parseStoredTryHandoffEntry(): StoredTryHandoff | null {
+// An inaccessible record must not be mistaken for an empty slot during recovery.
+function parseStoredTryHandoffEntry(): StoredTryHandoff | null | undefined {
   if (typeof window === "undefined") return null;
   let raw: string | null = null;
   try {
     raw = window.sessionStorage.getItem(handoffStorageKey);
   } catch {
-    return null;
+    return undefined;
   }
   if (!raw) return null;
   try {
@@ -95,11 +96,6 @@ function parseStoredTryHandoffEntry(): StoredTryHandoff | null {
   }
 }
 
-function isStoredTryHandoffSettled(expected: TryHandoffExpected): boolean {
-  const entry = parseStoredTryHandoffEntry();
-  return Boolean(entry && "settled" in entry && entry.challenge === expected.challenge && entry.step === expected.step);
-}
-
 function markStoredTryHandoffSettledIfMatches(expected: TryHandoffExpected, expectedReceipt: string): void {
   if (readStoredTryHandoff(expected) === expectedReceipt) {
     writeStoredTryHandoff({ challenge: expected.challenge, step: expected.step, settled: true });
@@ -115,13 +111,13 @@ export function readStoredTryHandoff(expected?: TryHandoffExpected): string | nu
   return entry.receipt;
 }
 
-function readSavedWrongAttempt(expected: TryHandoffExpected): TryReceipt | null {
+function readSavedWrongAttempt(expected: TryHandoffExpected): TryReceipt | null | undefined {
   if (typeof window === "undefined") return null;
   let raw: string | null = null;
   try {
     raw = window.sessionStorage.getItem(storageKey);
   } catch {
-    return null;
+    return undefined;
   }
   const saved = readTryReceipt(raw);
   if (!saved || saved.challenge !== expected.challenge || saved.step !== expected.step) return null;
@@ -184,14 +180,22 @@ export async function redeemStoredTryHandoff(
   expected: TryHandoffExpected,
   fetchImpl?: typeof fetch,
 ): Promise<TryHandoffRedeemResult> {
-  if (isStoredTryHandoffSettled(expected)) return "none";
-  let receipt = readStoredTryHandoff(expected);
+  const entry = parseStoredTryHandoffEntry();
+  if (entry === undefined) return "failed";
+  if (entry && ("settled" in entry || entry.challenge !== expected.challenge || entry.step !== expected.step)) return "none";
+  let receipt = entry?.receipt;
   const runFetch = resolveFetch(fetchImpl);
   if (!receipt) {
     const savedAttempt = readSavedWrongAttempt(expected);
+    if (savedAttempt === undefined) return "failed";
     if (!savedAttempt) return "none";
     if (!runFetch) return "failed";
     const recovered = await fetchSignedTryHandoffReceipt(savedAttempt, runFetch);
+    // A retry, another answer or a settled receipt can win while issuance is pending.
+    const current = parseStoredTryHandoffEntry();
+    const attempt = readSavedWrongAttempt(expected);
+    if (current === undefined || attempt === undefined) return "failed";
+    if (current || attempt?.reason !== savedAttempt.reason) return "none";
     if (recovered.status !== "ok") return "failed";
     if (!recovered.receipt) return "none";
     receipt = recovered.receipt;

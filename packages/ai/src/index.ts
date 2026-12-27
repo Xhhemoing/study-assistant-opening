@@ -58,7 +58,7 @@ export {
   pickSourceIds,
   shouldAutoPickSources,
 } from "./opening/pick-sources";
-export { renumberInlineCitations, resolveCitations } from "./opening/citations";
+export { renumberInlineCitations, resolveCitations, tutorCitationParagraphs } from "./opening/citations";
 export {
   assertEphemeralInput,
   canProposeTask,

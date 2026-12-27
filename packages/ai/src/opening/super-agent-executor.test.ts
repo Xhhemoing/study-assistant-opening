@@ -18,6 +18,19 @@ describe("super-agent response projection", () => {
     });
   });
 
+  it("binds two citations on one physical page to distinct source paragraphs", () => {
+    const id = "33333333-3333-4333-8333-333333333333";
+    const passages = [{ id, sourceId: "s", sourceVersion: 2, label: "Notes", page: 7, text: "方向向量\n\n射线条件" }];
+    const request = makeSuperAgentProviderInput({ kind: "cited_answer", goalText: "解释", steerInstruction: null, passages });
+    const rows = JSON.parse(request.text).passages;
+    expect(rows.map((row: { text: string }) => row.text)).toEqual(["方向向量", "射线条件"]);
+    const result = parseSuperAgentGeneratedResult("cited_answer", JSON.stringify({
+      summaryText: "对照两段", citedPassageIds: [rows[1].id, rows[0].id],
+    }), passages, "step").publicResult;
+    expect(result.citations).toMatchObject([{chunkId:id,paragraph:2,excerpt:"射线条件"}, {chunkId:id,paragraph:1,excerpt:"方向向量"}]);
+    expect(result.artifactRefs.map(ref => ref.targetId)).toEqual([id,id]);
+  });
+
   it("rejects an empty citation list when passages were supplied without appActions", () => {
     const passage = { id: "chunk", sourceId: "source", sourceVersion: 3, label: "Lecture", page: 7, text: "A theorem." };
     expect(() => parseSuperAgentGeneratedResult("cited_answer", JSON.stringify({
@@ -47,11 +60,14 @@ describe("super-agent response projection", () => {
   });
 
   it("derives citations from the exact passages supplied to the provider", () => {
-    const passage = { id: "chunk", sourceId: "source", sourceVersion: 3, label: "Lecture", page: 7, text: "A theorem." };
+    const passage = { id: "22222222-2222-4222-8222-222222222222", sourceId: "source", sourceVersion: 3, label: "Lecture", page: 7, text: "A theorem." };
     const parsed = (id: string) => parseSuperAgentGeneratedResult("cited_answer", JSON.stringify({
-      summaryText: "A grounded answer.", citedPassageIds: [id], page: 99,
+      summaryText: `按 ${id} 的做法练习。`, citedPassageIds: [id], page: 99,
     }), [passage], "step");
-    expect(parsed("chunk").publicResult.citations).toEqual([{ sourceId: "source", sourceVersion: 3, page: 7, label: "Lecture", excerpt: "A theorem." }]);
+    const { publicResult } = parsed(passage.id);
+    expect(publicResult.citations).toEqual([{ chunkId: passage.id, sourceId: "source", sourceVersion: 3, page: 7, label: "Lecture", excerpt: "A theorem." }]);
+    expect(publicResult.summaryText).toBe("按 [1] 的做法练习。");
+    expect(publicResult.artifactRefs[0]?.targetId).toBe(passage.id);
     expect(() => parsed("invented")).toThrow("could not be verified");
   });
 

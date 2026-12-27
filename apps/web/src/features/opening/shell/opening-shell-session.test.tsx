@@ -5,7 +5,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CAPABILITIES_PROTOCOL_VERSION, CLOSED_CAPABILITIES } from "@aistudy/config/public";
 import { clearSessionExpiry, guardSessionRequest, isSessionExpired } from "../../auth/session-expiry";
-import { getVerifiedSessionIdentity } from "../../auth/session-identity";
+import { createUploadQueue } from "../inbox/upload-queue";
+import { getVerifiedSessionIdentity, publishVerifiedSessionIdentity } from "../../auth/session-identity";
 import { useOpeningCapabilities } from "../capabilities/capabilities-provider";
 import { OpeningShellSession, OpeningShellUnavailable } from "./opening-shell-session";
 
@@ -38,6 +39,7 @@ afterEach(async () => {
   clearSessionExpiry();
   host.remove();
   window.history.replaceState(null, "", "/");
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
@@ -129,4 +131,71 @@ it("keeps a remounted shell locked until the original account and workspace are 
   expect(host.querySelector("input")?.value).toBe("workspace-a");
   expect((await window.fetch(reviews)).status).toBe(200);
   expect(fetchSpy.mock.calls.map(([input]) => input)).toEqual(["/api/auth/me", "/api/auth/me", reviews]);
+});
+
+it("keeps the unavailable shell separate from login and never opens a child on lookup failure", async () => {
+  await act(async () => root.render(<OpeningShellUnavailable status="unavailable" />));
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("暂时无法验证登录状态");
+  expect(router.replace).not.toHaveBeenCalled();
+  expect(getVerifiedSessionIdentity()).toBeNull();
+});
+
+it("protects the first upload selection and releases only its own fetch and identity", async () => {
+  function UploadSelection() {
+    expect(window.fetch).not.toBe(fetchSpy);
+    const queue = createUploadQueue({ uploadFile: vi.fn() }, [{ name: "a.pdf", type: "application/pdf", bytes: new Uint8Array([1]) }]);
+    expect(queue.items[0]?.expectedIdentity).toEqual(identity);
+    return <Workspace />;
+  }
+  await act(async () => root.render(<OpeningShellSession identity={identity} capabilities={capabilities}><UploadSelection /></OpeningShellSession>));
+  expect(host.querySelector("input")).not.toBeNull();
+  const next = { ...identity, id: "user-b" };
+  const release = publishVerifiedSessionIdentity(next);
+  await act(async () => root.render(null));
+  expect(window.fetch).toBe(fetchSpy);
+  expect(getVerifiedSessionIdentity()).toEqual(next);
+  release();
+  expect(getVerifiedSessionIdentity()).toBeNull();
+});
+
+it.each([
+  { id: "user-b", workspaceId: identity.workspaceId }, { id: identity.id, workspaceId: "workspace-b" },
+  { id: identity.id }, { workspaceId: identity.workspaceId }, {}, null,
+])("keeps unsaved work locked across an incomplete or different revalidation %j", async user => {
+  window.history.replaceState(null, "", "/opening/courses/c1?tab=units#q2");
+  const modal = vi.spyOn(HTMLDialogElement.prototype, "showModal");
+  const closed = vi.spyOn(HTMLDialogElement.prototype, "close");
+  const expire = () => Response.json({ error: { code: "UNAUTHENTICATED" } }, { status: 401 });
+  fetchSpy.mockResolvedValueOnce(expire()).mockResolvedValueOnce(user ? Response.json({ user }) : expire())
+    .mockResolvedValueOnce(Response.json({ user: identity })).mockResolvedValueOnce(expire());
+  await act(async () => root.render(<OpeningShellSession identity={identity} capabilities={capabilities}><Workspace /></OpeningShellSession>));
+  const draft = host.querySelector("input")!;
+  draft.value = "尚未保存的答案";
+  const write = () => window.fetch("/api/opening/conversations", { method: "POST" });
+  await act(async () => { await write(); });
+  const dialog = host.querySelector("dialog")!;
+  const login = dialog.querySelector("a")!;
+  expect(modal).toHaveBeenCalledOnce();
+  expect(dialog.dispatchEvent(new Event("cancel", { cancelable: true }))).toBe(false);
+  expect(document.activeElement).toBe(login);
+  expect(login.getAttribute("href")).toContain("returnTo=%2Fopening%2Fcourses%2Fc1%3Ftab%3Dunits%23q2");
+  expect(login.target).toBe("_blank");
+  expect(login.rel).toBe("noopener noreferrer");
+  await act(async () => dialog.querySelector("button")!.click());
+  expect(dialog.textContent).toContain(user ? "请切回原账户和学习空间" : "请先在新标签页完成登录");
+  expect(getVerifiedSessionIdentity()).toEqual(identity);
+  expect(draft.closest("[inert]")).not.toBeNull();
+  expect((await write()).status).toBe(401);
+  expect(fetchSpy).toHaveBeenCalledTimes(2);
+  await act(async () => dialog.querySelector("button")!.click());
+  expect(closed).toHaveBeenCalledOnce();
+  expect(dialog.childElementCount).toBe(0);
+  expect(draft.closest("[inert]")).toBeNull();
+  expect(host.querySelector("input")).toBe(draft);
+  expect(draft.value).toBe("尚未保存的答案");
+  expect(fetchSpy.mock.calls.map(([url]) => url)).toEqual(["/api/opening/conversations", "/api/auth/me", "/api/auth/me"]);
+  expect(fetchSpy).toHaveBeenLastCalledWith("/api/auth/me", { cache: "no-store", signal: expect.any(AbortSignal) });
+  expect(router.replace).not.toHaveBeenCalled();
+  await act(async () => { await write(); });
+  expect(dialog.open).toBe(true);
 });

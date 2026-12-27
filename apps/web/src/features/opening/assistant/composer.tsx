@@ -4,7 +4,7 @@ import { safeRandomUUID } from "../../../lib/client-crypto";
 import { ArrowUp, BookOpen, ChevronDown, LockKeyhole, Paperclip, Square, X } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { isSystemQueryPurpose, type ComposerPurpose, type SourceRecord, type QueryHistory, type TutorMode } from "@aistudy/contracts";
-import { inferComposerIntent } from "@aistudy/domain";
+import { inferComposerIntent, requestsOneTutorQuestion } from "@aistudy/domain";
 import { secondaryButtonClass } from "../design/ui";
 import { useImeSafeComposition } from "../v3/input/keyboard-system";
 import { isSourceSelectable } from "./source-page-controls";
@@ -12,7 +12,7 @@ import { MAX_ASSISTANT_SOURCE_IDS } from "./course-source-selection";
 
 const MODE_LABELS: Record<TutorMode, string> = { hint: "只给提示", explain: "展开讲解", listen: "听我讲一遍", think_together: "一起想一想" };
 const PURPOSE_LABELS: Partial<Record<ComposerPurpose, string>> = { teach: "带我学习", plan: "准备计划", query: "查学习记录", explain_state: "解释学习状态" };
-type IntentOverride = { mode?: TutorMode; purpose?: ComposerPurpose };
+type IntentOverride = { mode?: TutorMode; purpose?: ComposerPurpose; strategyTemplateId?: string };
 
 /**
  * 末尾输入 `@关键词` 时解析参考材料引用（仅在行首或空白/中文标点后触发，避免邮箱误触发）。
@@ -73,10 +73,11 @@ function ComposerLoader({ active }: { active: boolean }) {
   />;
 }
 export type ComposerPrivacy = "saved" | "ephemeral";
-export type ComposerSubmit = { text: string; mode?: TutorMode; privacy: ComposerPrivacy; clientKey: string; querySystem?: boolean; purpose?: ComposerPurpose };
+export type ComposerSubmit = IntentOverride & { text: string; privacy: ComposerPrivacy; clientKey: string; querySystem?: boolean };
 export type ComposerSubmitResult = { accepted: boolean; retryNotSent?: true };
 type Props = {
-  material?: string; questionMode?: boolean; startMode?: boolean; attachments?: ReactNode; sendDisabled?: boolean; emptyText?: string;
+  allowDiscussion?: boolean;
+  material?: string; questionMode?: boolean; attachments?: ReactNode; sendDisabled?: boolean; emptyText?: string;
   contextChips?: { id: string; label: string }[]; onRemoveContext?: (id: string) => void;
   /** Optional `@` quick-mention candidates (mounted into contextChips on select). */
   mentionOptions?: readonly ComposerMentionOption[]; onSelectMention?: (id: string) => void;
@@ -88,7 +89,7 @@ type Props = {
   draftId?: string;
   intent?: { sourceSelection?: "auto" | "selected" | "none"; sourceIds: readonly string[]; currentPage?: number | null; chunkId?: string | null };
   /** Explicit, reversible choices; ordinary requests leave routing to the server. */
-  modePrefill?: { mode: TutorMode; nonce: number } | null;
+  modePrefill?: { mode: TutorMode; nonce: number; fromSpeech?: boolean } | null;
   purposePrefill?: { purpose: ComposerPurpose; nonce: number } | null;
   onClearIntentOverride?: () => void;
   onDraftChange: (value: string) => void;
@@ -113,8 +114,8 @@ export function shouldSubmitShortcut(event: { key: string; ctrlKey: boolean; met
   return event.key === "Enter" && !event.isComposing && event.keyCode !== 229
     && (questionMode ? !event.shiftKey : event.ctrlKey || event.metaKey);
 }
-export function Composer({ material, compact = false, practiceMode = false, questionMode = false, startMode = false, attachments, sendDisabled, emptyText, contextChips = [], onRemoveContext, mentionOptions, onSelectMention, defaultMode, disabled, pending, privacy = "saved", onPrivacyChange,
-  onCancel, onContext, contextLabel, draft, draftId, intent, modePrefill = null, purposePrefill = null, onClearIntentOverride, onDraftChange, onSubmit, queryAvailable = false, contextBlocked = false, history }: Props) {
+export function Composer({ material, compact = false, practiceMode = false, questionMode = false, attachments, sendDisabled, emptyText, contextChips = [], onRemoveContext, mentionOptions, onSelectMention, defaultMode, disabled, pending, privacy = "saved", onPrivacyChange,
+  onCancel, onContext, contextLabel, draft, draftId, intent, modePrefill = null, purposePrefill = null, onClearIntentOverride, onDraftChange, onSubmit, queryAvailable = false, contextBlocked = false, history, allowDiscussion }: Props) {
   const [override, setOverride] = useState<IntentOverride>({});
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const mentionMenuRef = useRef<HTMLDivElement>(null);
@@ -131,26 +132,32 @@ export function Composer({ material, compact = false, practiceMode = false, ques
   const lastPurposePrefill = useRef<number | null>(null);
   if (purposePrefill && purposePrefill.nonce !== lastPurposePrefill.current) {
     lastPurposePrefill.current = purposePrefill.nonce;
-    if (!isSystemQueryPurpose({ purpose: purposePrefill.purpose }) || queryAvailable) setOverride(current => ({ ...current, purpose: purposePrefill.purpose }));
+    if (!isSystemQueryPurpose({ purpose: purposePrefill.purpose }) || queryAvailable) setOverride(current => ({ mode: current.mode, purpose: purposePrefill.purpose }));
   }
   const lastPrefill = useRef<number | null>(null);
   if (modePrefill && modePrefill.nonce !== lastPrefill.current) {
     lastPrefill.current = modePrefill.nonce;
     if (!practiceMode || modePrefill.mode === "hint" || modePrefill.mode === "explain") {
-      setOverride(current => ({ ...current, mode: modePrefill.mode }));
+      setOverride(current => modePrefill.fromSpeech && (current.mode || current.purpose)
+        ? current : { purpose: current.strategyTemplateId ? undefined : current.purpose, mode: modePrefill.mode });
     }
   }
   const [sending, setSending] = useState(false);
-  const message = material?.trim() ? studyDraft(material.trim(), draft.trim() || "请帮我读懂题意，只提示第一步。") : draft;
+  const materialPrompt = override.mode === "think_together" ? "请带我一步一步理清思路，等我回答再往下讲。" : "请帮我读懂题意，只提示第一步。";
+  const message = material?.trim() ? studyDraft(material.trim(), draft.trim() || materialPrompt) : draft;
   const { querySystem } = inferComposerIntent({ text: message, ...override, defaultMode, practiceMode, history });
   const sendKey = useRef<{ clientKey: string; fingerprint: string } | null>(null);
   const locked = useRef(false), composing = useRef(false), form = useRef<HTMLFormElement>(null);
   const { onCompositionStart: imeStart, onCompositionEnd: imeEnd, isImeBusy } = useImeSafeComposition();
   const blocked = Boolean(pending || disabled || sending);
-  const sendBlocked = blocked || sendDisabled || (contextBlocked && !querySystem) || (querySystem && !queryAvailable);
+  const discussion = override.strategyTemplateId;
+  const singleQuestion = discussion && !querySystem && requestsOneTutorQuestion(message);
+  const sendingIntent: IntentOverride = singleQuestion ? { mode: "hint", purpose: "answer" } : override;
+  const sendBlocked = blocked || sendDisabled || (contextBlocked && !querySystem) || (querySystem && (!queryAvailable || discussion !== undefined));
   const overrideLabel = [override.purpose ? PURPOSE_LABELS[override.purpose] : null,
     override.mode && !isSystemQueryPurpose({ purpose: override.purpose }) ? MODE_LABELS[override.mode] : null].filter(Boolean).join(" · ") || "回答问题";
   const mentionAtCapacity = contextChips.length >= MAX_ASSISTANT_SOURCE_IDS;
+  const canMention = !mentionAtCapacity && Boolean(mentionOptions?.length && onSelectMention);
   const mentionToken = !mentionAtCapacity && onSelectMention && mentionOptions?.length ? mentionQueryOf(draft) : null;
   const selectedIds = new Set(contextChips.map(chip => chip.id));
   const mentionNeedle = mentionToken?.query.toLocaleLowerCase() ?? "";
@@ -184,10 +191,10 @@ export function Composer({ material, compact = false, practiceMode = false, ques
     if (!text || sendBlocked || locked.current || composing.current) return;
     locked.current = true; setSending(true);
     const issued = nextClientKey({ clientKey: sendKey.current?.clientKey ?? null, fingerprint: sendKey.current?.fingerprint ?? null,
-      nextFingerprint: logicalSendFingerprint({ text, privacy: effectivePrivacy, ...intent, ...override }) });
+      nextFingerprint: (sendingIntent.strategyTemplateId ? sendingIntent.strategyTemplateId + "\u0000" : "") + logicalSendFingerprint({ text, privacy: effectivePrivacy, ...intent, ...sendingIntent }) });
     sendKey.current = issued;
     try {
-      const result = await onSubmit({ text, ...override, privacy: effectivePrivacy, clientKey: issued.clientKey });
+      const result = await onSubmit({ text, ...sendingIntent, privacy: effectivePrivacy, clientKey: issued.clientKey });
       if (result?.accepted !== false) { sendKey.current = null; clearOverride(); }
       else if (effectivePrivacy === "ephemeral" && result.retryNotSent && sendKey.current === issued) {
         // No automatic resend: the next explicit click creates the new key.
@@ -198,7 +205,7 @@ export function Composer({ material, compact = false, practiceMode = false, ques
       // The parent shows the error; retain this intent's idempotency key.
     } finally { locked.current = false; setSending(false); }
   }
-  return <form ref={form} aria-busy={Boolean(pending || sending)} className={`relative shrink-0 ${startMode ? "" : "mx-auto w-full max-w-[740px] px-3 pb-3 pt-1 sm:px-4"}`} onSubmit={handleSubmit}>
+  return <form ref={form} aria-busy={Boolean(pending || sending)} className="relative mx-auto w-full max-w-[740px] shrink-0 px-3 pb-3 pt-1 sm:px-4" onSubmit={handleSubmit}>
     <div className="mb-1 flex min-h-7 flex-wrap items-center justify-between gap-x-2 gap-y-1 px-1 text-cap text-text-3">
       {onPrivacyChange && !practiceMode ? <details className="group">
         <summary className="inline-flex min-h-7 cursor-pointer list-none items-center gap-1 rounded-pill px-2 text-cap text-text-3 transition-colors hover:bg-surface-2 hover:text-text-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent [&::-webkit-details-marker]:hidden"><LockKeyhole size={12} aria-hidden /><span>{effectivePrivacy === "saved" ? "保存对话" : "临时对话"}</span><ChevronDown size={12} aria-hidden className="transition-transform duration-150 group-open:rotate-180" /></summary>
@@ -206,7 +213,20 @@ export function Composer({ material, compact = false, practiceMode = false, ques
           <label className="flex items-center gap-2">对话保存方式<select className="min-h-8 rounded-lg border border-line bg-bg px-2 text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-60" value={effectivePrivacy} disabled={blocked} onChange={event => onPrivacyChange(event.target.value as ComposerPrivacy)} aria-label="隐私模式"><option value="saved">保存对话</option><option value="ephemeral">临时对话</option></select></label>
         </div>
       </details> : <span className="inline-flex min-h-7 items-center gap-1 px-1.5"><LockKeyhole size={12} aria-hidden />{effectivePrivacy === "saved" ? "保存对话" : "临时对话"}</span>}
-      {override.mode || override.purpose ? <span className="inline-flex min-h-7 items-center gap-1 rounded-pill border border-line bg-surface-2 pl-2.5 text-text-2"><span>{overrideLabel}</span><button type="button" className="inline-flex size-7 items-center justify-center rounded-full hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50" disabled={blocked} onClick={clearOverride} aria-label="撤回本轮选择，恢复自动判断" title="撤回本轮选择"><X size={12} aria-hidden /></button></span> : null}
+      {allowDiscussion && effectivePrivacy === "saved" ? <select aria-label="多模型讨论" disabled={blocked}
+        className="min-h-9 max-w-full rounded-ctl bg-transparent px-1 text-xs text-studio-pine focus-visible:outline-2 focus-visible:outline-focus-ring pointer-coarse:min-h-11"
+        value={singleQuestion ? "paused" : discussion ?? ""} onChange={event => {
+          clearOverride();
+          if (event.target.value) setOverride({ mode: "think_together", purpose: "answer", strategyTemplateId: event.target.value });
+        }}>
+        {singleQuestion ? <option value="paused" disabled>多模型讨论 · 本轮暂停</option> : null}
+        <option value="">多模型讨论 · 关</option>
+        <option value="discussion-2">2 轮 · 提议与质疑</option>
+        <option value="discussion-3">3 轮 · 加入小结</option>
+        <option value="discussion-5">5 轮 · 修订与复核</option>
+      </select> : null}
+      {!discussion && (override.mode || override.purpose) ? <span className="inline-flex min-h-7 items-center gap-1 rounded-pill border border-line bg-surface-2 pl-2.5 text-text-2"><span>{overrideLabel}</span><button type="button" className="inline-flex size-7 items-center justify-center rounded-full hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50" disabled={blocked} onClick={clearOverride} aria-label="撤回本轮选择，恢复自动判断" title="撤回本轮选择"><X size={12} aria-hidden /></button></span> : null}
+      {discussion ? <p role="status" className="w-full px-2 text-xs leading-5 text-text-2">{querySystem ? "查学习记录前，请先关闭讨论。" : singleQuestion ? "本轮只问一句，不展开讨论。删去这条要求可恢复讨论。" : "本次会把问题和上下文交给「共同思考」的主模型和备用模型。每轮单独计入用量。"}</p> : null}
     </div>
     <div className="relative overflow-hidden rounded-panel border border-line bg-surface shadow-card transition-[border-color,box-shadow] duration-150 ease-out-strong focus-within:border-accent/60 focus-within:ring-2 focus-within:ring-accent/20 motion-reduce:transition-none">
       <ComposerLoader active={Boolean(pending)} />
@@ -228,11 +248,11 @@ export function Composer({ material, compact = false, practiceMode = false, ques
           }
           if (shouldSubmitShortcut({ key: event.key, ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey, keyCode: event.keyCode, isComposing: imeBusy }, questionMode)) { event.preventDefault(); form.current?.requestSubmit(); }
         }}
-        placeholder={material?.trim() ? "不写问题时，只提示第一步" : material !== undefined ? "你卡在哪一步？" : startMode ? "问一道题、一个概念，或说说你的考试安排" : !mentionAtCapacity && mentionOptions?.length && onSelectMention ? "自由交流，或基于已选材料提问…（输入 @ 选材料）" : "自由交流，或基于已选材料提问…"} aria-label="消息输入" />
+        placeholder={material?.trim() ? materialPrompt : material !== undefined ? (canMention ? "说说你卡在哪一步，或输入 @ 选择资料" : "说说你卡在哪一步，或贴一道题…") : canMention ? "自由交流，或基于已选材料提问…（输入 @ 选材料）" : "自由交流，或基于已选材料提问…"} aria-label="消息输入" />
       {contextChips.length ? <ul aria-label="提问上下文" className="flex flex-wrap gap-1.5 px-3 pb-1.5">
         {contextChips.map(chip => <li key={chip.id} className="inline-flex min-h-7 max-w-full items-center gap-1 rounded-pill border border-line bg-surface-2 pl-2.5 text-xs text-text-2"><span className="break-words">{chip.label}</span>{onRemoveContext ? <button type="button" disabled={blocked} aria-label={`不使用 ${chip.label}`} className="grid size-7 shrink-0 place-items-center rounded-full hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" onClick={() => onRemoveContext(chip.id)}><X size={12} aria-hidden="true" /></button> : null}</li>)}
       </ul> : null}
-      <div aria-label="消息操作" className="flex items-center justify-between gap-2 px-2.5 pb-2 pt-1">
+      <div aria-label="消息操作" className={`flex items-center justify-between gap-2 px-2.5 pb-2 pt-1 ${material === undefined ? "" : "[&_button]:min-h-11 [&_button]:min-w-11"}`}>
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
           {attachments}
           {onContext ? <button type="button" className={secondaryButtonClass} aria-label="选择参考材料" title={contextLabel} disabled={blocked} onClick={onContext}><Paperclip size={14} aria-hidden /></button> : null}

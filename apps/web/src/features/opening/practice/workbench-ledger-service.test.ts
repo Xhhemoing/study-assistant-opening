@@ -14,7 +14,7 @@ import {
 import { createWorkbenchProblem } from "./lf1-verifier-service";
 import * as ledgerRoute from "../../../app/api/opening/practice/workbench/ledger/route";
 import { POST as verifyPost } from "../../../app/api/opening/practice/workbench/verify/route";
-import { createInitialLoopState, mergeRemoteMasteryIntoLoopState } from "./workbench-local-store";
+import { computeChapterTallies, createInitialLoopState, mergeRemoteMasteryIntoLoopState } from "./workbench-local-store";
 
 describe("workbench-ledger-service (SQLite durable cross-device attempt ledger)", () => {
   it("deduplicates repeat submissions by idempotencyKey, enforces ○ cap on assisted/unverified attempts, and survives cold SQLite reopen", () => {
@@ -27,6 +27,8 @@ describe("workbench-ledger-service (SQLite durable cross-device attempt ledger)"
     const baseNow = Date.UTC(2026, 11, 10, 9, 0, 0);
     const store1 = createWorkbenchLedgerStore({ dbPath });
     try {
+      store1.recordExposure(learnerKey, "lf1_3_2", baseNow + 500);
+      store1.recordExposure(learnerKey, "lf1_3_2", baseNow);
       // 1. Assisted attempt claiming ● is server-capped to ○ and schedules +48h retest
       const r1 = store1.recordAttempt({
         learnerKey,
@@ -79,6 +81,11 @@ describe("workbench-ledger-service (SQLite durable cross-device attempt ledger)"
     // 4. Cold reopen on Device B (e.g. 390px phone 48h later with empty localStorage)
     const store2 = createWorkbenchLedgerStore({ dbPath });
     try {
+      const boundary = baseNow + 500 + 24 * 3600_000;
+      expect(store2.hasExposure(learnerKey, "lf1_3_2", boundary)).toBe(true);
+      expect(store2.hasExposure(learnerKey, "lf1_3_4", boundary)).toBe(false);
+      expect(store2.hasExposure(generateLearnerKey(), "lf1_3_2", boundary)).toBe(false);
+      expect(store2.hasExposure(learnerKey, "lf1_3_2", boundary + 1)).toBe(false);
       const snapAfter48h = store2.getSnapshot(learnerKey, baseNow + 48 * 3600 * 1000 + 1000);
       expect(snapAfter48h.attemptsCount).toBe(2);
       expect(snapAfter48h.masteryByProblem["lf1_3_2"]?.mark).toBe("○");
@@ -93,6 +100,9 @@ describe("workbench-ledger-service (SQLite durable cross-device attempt ledger)"
       );
       expect(hydrated.masteryByProblem["lf1_3_2"]?.mark).toBe("○");
       expect(hydrated.masteryByProblem["cs408_pages_v1"]?.mark).toBe("●");
+      expect(computeChapterTallies(hydrated)).toEqual({
+        mathSolidDelta: 0, mathPracticeDelta: 1, cs408SolidDelta: 1, cs408PracticeDelta: 0,
+      });
     } finally {
       store2.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -48,7 +48,7 @@ export function isSessionExpired(): boolean {
 export function createSessionFetch(fetchImpl: typeof fetch = fetch): typeof fetch {
   return async (input, init) => {
     const guard = guardSessionRequest(input);
-    // AuthGate releases this latch only after verifying the original user/workspace.
+    // OpeningShellSession releases this latch only after verifying the original user/workspace.
     if (guard.blocked) {
       return Response.json({ error: { code: "UNAUTHENTICATED", message: "请先登录原账户并验证，再继续操作。" } }, { status: 401 });
     }

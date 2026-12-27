@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { createOpeningKnowledgeRepository, createOpeningLearningGoalRepository, createOpeningLearningRepository, createOpeningTeachingContentRepository,
+import { createOpeningTutorLearnerContextRepository, createOpeningKnowledgeRepository, createOpeningLearningGoalRepository, createOpeningLearningRepository, createOpeningTeachingContentRepository,
   createOpeningLearningAttemptRepository, createWorkspacePreferencesRepository, createOpeningCourseReadySourcesRepository, createOpeningTeachingActivitiesRepository } from "@aistudy/database";
 import { createCourseRouteService } from "../../apps/web/src/features/opening/teaching/course-route-service";
 import { createOpeningAttemptService } from "../../apps/web/src/features/opening/learning/attempt-service";
@@ -197,6 +197,8 @@ it.each([['2603', 'correct'], ['2604', 'incorrect'], ['not a number', 'unverifie
     if (expected === 'correct') {
       const status = async () => (await x.service.read(f.scope, x.courseId)).requirements[0]!.delayedCheck?.status;
       expect(await status()).toBe('passed');
+      const tutor = await createOpeningTutorLearnerContextRepository(f.sql).read(f.scope, { courseId: x.courseId, sourceIds: [x.sourceId] });
+      expect(tutor?.recentPractice?.[0]).toMatchObject({ latest: 'independent_correct', delayedCheck: true });
       await f.sql`UPDATE opening_learning_eligibility SET usable_for_delayed_check='no'
         WHERE workspace_id=${f.scope.workspaceId} AND head_observation_id=${answer.id}`;
       expect(await status()).toBe('passed');

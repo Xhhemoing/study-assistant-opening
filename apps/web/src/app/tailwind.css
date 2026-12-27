@@ -969,89 +969,8 @@
 }
 
 
-/* ===== UI v3：外观层（皮肤 / 密度 / 圆角）=====
-   所有可换的视觉决定都在这里：AppShell 根节点带 data-ui="v3" data-skin data-density data-corner。
-   只在 v3 根节点内生效，旧页面不受影响。新皮肤 = 新增一个 [data-skin="…"] 块，组件不用改。 */
-[data-ui="v3"] {
-  /* 边框更轻：线色透明度约降 30%，视觉重量随字号一起缩小 */
-  --color-line: rgb(31 30 27 / .08);
-  --color-line-strong: rgb(31 30 27 / .145);
-  --color-shell: #ebe7dc;
-  --mat-bg: color-mix(in srgb, #e5e0d3 46%, transparent);
-  --mat-shadow: inset 0 1px 0 rgb(255 255 255 / .46), inset 0 0 0 1px rgb(31 30 27 / .065);
-  --sheet-bg: color-mix(in srgb, var(--color-surface) 74%, transparent);
-  --sheet-border: rgb(31 30 27 / .085);
-  --sheet-shadow: inset 0 1px 0 rgb(255 255 255 / .68), 0 1px 2px rgb(31 30 27 / .04), 0 12px 28px -10px rgb(31 30 27 / .09);
-  --control-h: 36px;
-  --control-h-sm: 30px;
-  --control-px: 14px;
-  --topbar-h: 48px;
-  --glass-bg: color-mix(in srgb, var(--color-surface) 82%, transparent);
-  --glass-bg-strong: color-mix(in srgb, var(--color-surface) 92%, transparent);
-  --glass-bar-bg: color-mix(in srgb, var(--color-bg) 86%, transparent);
-  --glass-blur: 18px;
-  --glass-line: rgb(255 255 255 / .52);
-  --glass-edge: rgb(31 30 27 / .075);
-  --glass-shadow: inset 0 1px 0 rgb(255 255 255 / .48), 0 2px 6px rgb(31 30 27 / .04), 0 14px 36px -12px rgb(31 30 27 / .14);
-  --app-backdrop:
-    radial-gradient(920px 460px at 50% -14%, rgb(30 94 86 / .05), transparent 60%),
-    var(--color-bg);
-  /* 旧页面迁移层：与全站同心圆角尺度保持一致 */
-  --text-sm: 13px; --text-sm--line-height: 20px;
-  --text-base: 14px; --text-base--line-height: 22px;
-  --text-lg: 16px; --text-lg--line-height: 24px;
-  --text-xl: 17px; --text-xl--line-height: 26px;
-  --text-2xl: 20px; --text-2xl--line-height: 28px;
-  --text-3xl: 26px; --text-3xl--line-height: 34px;
-  --radius-pill-ctl: 10px;
-  --radius-ctl: 10px; --radius-tile: 12px; --radius-panel: 10px; --radius-sheet: 18px;
-  --radius-sm: 6px; --radius-md: 10px; --radius-lg: 10px; --radius-xl: 12px; --radius-2xl: 14px; --radius-card: 14px;
-}
-[data-ui="v3"][data-theme="dark"], [data-theme="dark"] [data-ui="v3"] {
-  --color-line: rgb(255 255 255 / .085);
-  --color-line-strong: rgb(255 255 255 / .15);
-  --color-shell: #141412;
-  --mat-bg: rgb(255 255 255 / .035);
-  --mat-shadow: inset 0 1px 0 rgb(255 255 255 / .05), inset 0 0 0 1px rgb(255 255 255 / .065);
-  --sheet-bg: color-mix(in srgb, #242320 72%, transparent);
-  --sheet-border: rgb(255 255 255 / .085);
-  --sheet-shadow: inset 0 1px 0 rgb(255 255 255 / .055), 0 4px 12px rgb(0 0 0 / .28), 0 16px 36px -12px rgb(0 0 0 / .52);
-  --book-shadow-tint: rgb(0 0 0 / .55);
-  --glass-bg: color-mix(in srgb, #282724 58%, transparent);
-  --glass-bg-strong: color-mix(in srgb, #2d2c28 76%, transparent);
-  --glass-bar-bg: color-mix(in srgb, #181715 78%, transparent);
-  --glass-blur: 24px;
-  --glass-line: rgb(255 255 255 / .095);
-  --glass-edge: rgb(0 0 0 / .36);
-  --glass-shadow: inset 0 1px 0 rgb(255 255 255 / .05), 0 12px 34px -10px rgb(0 0 0 / .58);
-  --app-backdrop:
-    radial-gradient(960px 520px at 50% -12%, rgb(90 181 166 / .07), transparent 62%),
-    linear-gradient(180deg, #161513 0%, #12110f 100%);
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) [data-ui="v3"] {
-    --color-line: rgb(255 255 255 / .085);
-    --color-line-strong: rgb(255 255 255 / .15);
-    --color-shell: #141412;
-    --mat-bg: rgb(255 255 255 / .035);
-    --mat-shadow: inset 0 1px 0 rgb(255 255 255 / .05), inset 0 0 0 1px rgb(255 255 255 / .065);
-    --sheet-bg: color-mix(in srgb, #242320 72%, transparent);
-    --sheet-border: rgb(255 255 255 / .085);
-    --sheet-shadow: inset 0 1px 0 rgb(255 255 255 / .055), 0 4px 12px rgb(0 0 0 / .28), 0 16px 36px -12px rgb(0 0 0 / .52);
-    --glass-bg: color-mix(in srgb, #282724 58%, transparent);
-    --glass-bg-strong: color-mix(in srgb, #2d2c28 76%, transparent);
-    --glass-bar-bg: color-mix(in srgb, #181715 78%, transparent);
-    --glass-blur: 24px;
-    --glass-line: rgb(255 255 255 / .095);
-    --glass-edge: rgb(0 0 0 / .36);
-    --glass-shadow: inset 0 1px 0 rgb(255 255 255 / .05), 0 12px 34px -10px rgb(0 0 0 / .58);
-    --app-backdrop:
-      radial-gradient(960px 520px at 50% -12%, rgb(90 181 166 / .07), transparent 62%),
-      linear-gradient(180deg, #161513 0%, #12110f 100%);
-  }
-}
-/* 舒适档：恢复旧字号与 44px 控件 */
-[data-ui="v3"][data-density="comfortable"] {
+/* 课堂只调整阅读字号和触控尺寸，背景、颜色与圆角继承全站主题。 */
+[data-density="comfortable"] {
   --text-meta: 13px; --text-ui: 15px; --text-ui--line-height: 24px; --text-ui-lg: 16px; --text-ui-lg--line-height: 24px;
   --text-read: 17px; --text-read--line-height: 30px; --text-read-lg: 19px; --text-read-lg--line-height: 32px;
   --text-title: 20px; --text-title--line-height: 28px; --text-display: 24px; --text-display--line-height: 32px; --text-hero: 32px; --text-hero--line-height: 40px;
@@ -1060,43 +979,7 @@
 }
 /* 触屏始终保证 44px 主要触控目标（只放大点击区域，不放大字号） */
 @media (pointer: coarse) {
-  :root, [data-ui="v3"] { --control-h: 44px; --control-h-sm: 40px; }
-}
-/* 圆角：round（默认，参考 Gemini / Hark 的圆润卡片）/ crisp（更利落） */
-[data-ui="v3"][data-corner="crisp"] { --radius-ctl: 8px; --radius-tile: 10px; --radius-panel: 14px; --radius-sheet: 18px; --radius-md: 8px; --radius-lg: 8px; --radius-xl: 10px; --radius-2xl: 14px; --radius-card: 12px; --radius-pill-ctl: 8px; }
-/* 材质三档：frost（默认毛玻璃：通透柔和、层次细腻）/ glass（高透玻璃）/ paper（实色纸面）。
-   深色模式专门配对更柔的半透与微光边，避免被浅色覆盖出白边。 */
-[data-ui="v3"][data-skin="frost"] {
-  --glass-bg: color-mix(in srgb, var(--color-surface) 64%, transparent);
-  --glass-bg-strong: color-mix(in srgb, var(--color-surface) 78%, transparent);
-  --glass-bar-bg: color-mix(in srgb, var(--color-bg) 76%, transparent);
-  --glass-blur: 22px;
-}
-[data-theme="dark"] [data-ui="v3"][data-skin="frost"],
-[data-ui="v3"][data-theme="dark"][data-skin="frost"] {
-  --glass-bg: color-mix(in srgb, #292825 54%, transparent);
-  --glass-bg-strong: color-mix(in srgb, #2e2d29 70%, transparent);
-  --glass-bar-bg: color-mix(in srgb, #1c1b19 72%, transparent);
-  --glass-blur: 24px;
-}
-[data-ui="v3"][data-skin="glass"] {
-  --glass-bg: color-mix(in srgb, var(--color-surface) 52%, transparent);
-  --glass-bg-strong: color-mix(in srgb, var(--color-surface) 70%, transparent);
-  --glass-bar-bg: color-mix(in srgb, var(--color-bg) 70%, transparent);
-  --glass-blur: 28px;
-}
-[data-theme="dark"] [data-ui="v3"][data-skin="glass"],
-[data-ui="v3"][data-theme="dark"][data-skin="glass"] {
-  --glass-bg: color-mix(in srgb, #262522 46%, transparent);
-  --glass-bg-strong: color-mix(in srgb, #2b2a26 64%, transparent);
-  --glass-bar-bg: color-mix(in srgb, #1b1a18 66%, transparent);
-  --glass-blur: 28px;
-}
-/* 纸面皮肤：去掉玻璃，回到实色表面 */
-[data-ui="v3"][data-skin="paper"] {
-  --glass-bg: var(--color-surface); --glass-bg-strong: var(--color-surface); --glass-bar-bg: var(--color-bg); --glass-blur: 0px;
-  --sheet-bg: var(--color-surface); --glass-surface: var(--color-surface); --glass-surface-hover: var(--color-surface-2);
-  --glass-line: var(--color-line); --glass-shadow: var(--shadow-card); --app-backdrop: var(--color-bg);
+  :root, [data-density="comfortable"] { --control-h: 44px; --control-h-sm: 40px; }
 }
 /* 玻璃表面：浮层、顶栏、工具条、输入框、侧栏卡片。不支持 backdrop-filter 时用较实的底色。 */
 @utility glass {
@@ -1127,7 +1010,6 @@
     }
   }
 }
-@utility app-backdrop { background: var(--app-backdrop); }
 
 /* ===== UI v3：页面过渡（View Transitions）=====
    只有主内容区参与；导航、底栏保持静止；激活指示条在入口间滑动。
@@ -1151,33 +1033,31 @@ html[data-nav-direction="local"]::view-transition-old(*):only-child, html[data-n
 ::view-transition-group(page-title) { animation-duration: var(--duration-panel); animation-timing-function: var(--ease-out-expo); }
 
 
-/* ===== UI v5：原生进出场（@starting-style）与折叠 =====
+/* ===== 工作台原生进出场（@starting-style）与折叠 =====
    命令面板等原生 <dialog>：打开时从 97% 缩放 + 模糊淡入，关闭快（开慢关快 250/150）。
    不支持 @starting-style 的浏览器直接出现，不影响功能；减少动效时全局规则把时长压到 1ms。 */
-[data-ui="v3"] dialog[open], [data-ui="v3"] dialog[open]::backdrop {
+[data-app-shell] dialog[open], [data-app-shell] dialog[open]::backdrop {
   transition: opacity var(--duration-enter) var(--ease-out-expo), transform var(--duration-enter) var(--ease-out-expo), filter var(--duration-enter) var(--ease-out-expo), overlay var(--duration-exit) allow-discrete, display var(--duration-exit) allow-discrete;
 }
-[data-ui="v3"] dialog[open] { opacity: 1; transform: none; filter: none; }
+[data-app-shell] dialog[open] { opacity: 1; transform: none; filter: none; }
 @starting-style {
-  [data-ui="v3"] dialog[open] { opacity: 0; transform: translateY(6px) scale(0.97); filter: blur(var(--blur-soft)); }
-  [data-ui="v3"] dialog[open]::backdrop { opacity: 0; }
+  [data-app-shell] dialog[open] { opacity: 0; transform: translateY(6px) scale(0.97); filter: blur(var(--blur-soft)); }
+  [data-app-shell] dialog[open]::backdrop { opacity: 0; }
 }
 /* 折叠块（<details>）按内容真实高度展开；不支持 ::details-content 时保持原样瞬时展开 */
 @supports selector(::details-content) {
-  [data-ui="v3"] { interpolate-size: allow-keywords; }
-  [data-ui="v3"] details::details-content {
+  [data-app-shell] { interpolate-size: allow-keywords; }
+  [data-app-shell] details::details-content {
     block-size: 0; overflow-y: clip; opacity: 0;
     transition: block-size var(--duration-state) var(--ease-out-expo), opacity var(--duration-state) var(--ease-standard), content-visibility var(--duration-state) allow-discrete;
   }
-  [data-ui="v3"] details[open]::details-content { block-size: auto; opacity: 1; }
+  [data-app-shell] details[open]::details-content { block-size: auto; opacity: 1; }
 }
 /* 分栏：新打开的栏从右侧轻推入；拖动分隔线时去掉过渡，松手后宽度回到吸附点用弹簧曲线 */
 @keyframes column-in { from { opacity: 0; transform: translateX(16px); filter: blur(var(--blur-soft)); } to { opacity: 1; transform: none; filter: none; } }
 @utility animate-column-in { animation: column-in var(--duration-enter) var(--ease-out-expo) both; }
 [data-split-separator] { transition: background-color var(--duration-micro) var(--ease-standard); }
 [data-split-group][data-settling="true"] > [data-panel] { transition: flex-grow var(--duration-panel) var(--ease-spring), flex-basis var(--duration-panel) var(--ease-spring); }
-/* 导航宽度可拖：拖动时关闭宽度过渡，跟手 */
-[data-app-shell][data-nav-dragging="true"] nav { transition: none !important; }
 /* PDF.js 5.4.624 text-layer geometry. Library-owned transforms match the canvas viewport. */
 .study-pdf-text-layer{
   --csstools-color-scheme--light:initial;
@@ -1248,7 +1128,7 @@ html[data-nav-direction="local"]::view-transition-old(*):only-child, html[data-n
 /* ===== V16 UI v3 Frost × V10.8 Kyoto Vellum Dual-Theme Studio Craft ===== */
 .studio-v11 {
   position: relative;
-  background: var(--app-backdrop, var(--color-studio-paper));
+  background: var(--color-studio-paper);
   color: var(--color-text);
   font-variant-numeric: tabular-nums;
 }
@@ -1619,16 +1499,10 @@ html[data-nav-direction="local"]::view-transition-old(*):only-child, html[data-n
   animation: v22ZoomOut 160ms var(--ease-out-expo);
 }
 
-/* 系统要求降低透明度时自动用实色并关闭 backdrop-filter（覆盖全局 :root / 深色与 v3 皮肤，保持最末层叠权重） */
+/* 系统要求降低透明度时自动用实色并关闭 backdrop-filter（覆盖浅色和深色主题） */
 @media (prefers-reduced-transparency: reduce) {
   :root,
-  [data-theme="dark"],
-  [data-ui="v3"],
-  [data-theme="dark"] [data-ui="v3"],
-  [data-ui="v3"][data-theme="dark"],
-  [data-ui="v3"][data-skin],
-  [data-theme="dark"] [data-ui="v3"][data-skin],
-  [data-ui="v3"][data-theme="dark"][data-skin] {
+  [data-theme="dark"] {
     --glass-bg: var(--color-surface);
     --glass-bg-strong: var(--color-surface);
     --glass-bar-bg: var(--color-bg);
@@ -1644,16 +1518,13 @@ html[data-nav-direction="local"]::view-transition-old(*):only-child, html[data-n
     --color-danger-soft: #fbeceb;
     --color-warn-soft: #f6ece2;
   }
-  [data-theme="dark"],
-  [data-theme="dark"] [data-ui="v3"],
-  [data-ui="v3"][data-theme="dark"] {
+  [data-theme="dark"] {
     --color-accent-soft: #2d3b32;
     --color-danger-soft: #413330;
     --color-warn-soft: #3f342a;
   }
   @media (prefers-color-scheme: dark) {
-    :root:not([data-theme="light"]),
-    :root:not([data-theme="light"]) [data-ui="v3"] {
+    :root:not([data-theme="light"]) {
       --color-accent-soft: #2d3b32;
       --color-danger-soft: #413330;
       --color-warn-soft: #3f342a;

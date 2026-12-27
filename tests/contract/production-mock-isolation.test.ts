@@ -65,7 +65,7 @@ it("keeps migrated aliases and their real-API destinations free of mock provider
       mustMatch: /LibraryView/,
     },
     {
-      file: "apps/web/src/features/opening/search/search-workspace.tsx",
+      file: "apps/web/src/features/opening/search/command-palette.tsx",
       mustNotMatch: /createMockProvider|useStudyProvider|lib\/data\/mock/,
       mustMatch: /createSearchApi/,
     },

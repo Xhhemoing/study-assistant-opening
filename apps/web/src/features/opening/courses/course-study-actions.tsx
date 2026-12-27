@@ -44,7 +44,6 @@ export function CourseStudyAlternatives({ courseId, archived }: { courseId: stri
 export function CourseStudyActions({
   assetCount,
   goalCount,
-  opening = false,
   courseId,
   courseTitle,
   archived = false,
@@ -52,8 +51,7 @@ export function CourseStudyActions({
 }: {
   assetCount: number;
   goalCount?: number;
-  opening?: boolean;
-  courseId?: string;
+  courseId: string;
   courseTitle?: string;
   archived?: boolean;
   api?: OpeningApi;
@@ -62,22 +60,22 @@ export function CourseStudyActions({
   const objectHref = useConversationObjectHref();
   const api = useMemo(() => suppliedApi ?? createOpeningApi(), [suppliedApi]);
   const capabilities = useOpeningCapabilities();
-  const enabled = opening && Boolean(courseId) && capabilities.teachingLoop.api && capabilities.teachingLoop.ui;
+  const enabled = capabilities.teachingLoop.api && capabilities.teachingLoop.ui;
   const inherited = useContext(CourseStudyContext);
-  const localStudy = useCourseStudy(courseId ?? "", api, !inherited && enabled, !inherited && opening && Boolean(courseId));
+  const localStudy = useCourseStudy(courseId, api, !inherited && enabled, !inherited);
   const study = inherited ?? localStudy;
   const goalContext = study.timeZone && study.goal ? resolveGoalLearningContext(study.goal, localDateKeyInZone(new Date(), study.timeZone)) : null;
-  const current = courseId ? currentCourseActivity(study.activities, courseId) : null;
-  const courseActivities = courseId ? courseStudyActivities(study.activities, courseId) : [];
-  const tasks = courseId ? courseStudyTasks(study.tasks, courseId) : [];
-  const studyHref = courseId ? current ? courseStudyHref(courseId, current.id) : tasks[0] ? `${courseStudyHref(courseId)}?task=${encodeURIComponent(tasks[0].id)}` : courseStudyHref(courseId) : "#course-practice";
+  const current = currentCourseActivity(study.activities, courseId);
+  const courseActivities = courseStudyActivities(study.activities, courseId);
+  const tasks = courseStudyTasks(study.tasks, courseId);
+  const studyHref = current ? courseStudyHref(courseId, current.id) : tasks[0] ? `${courseStudyHref(courseId)}?task=${encodeURIComponent(tasks[0].id)}` : courseStudyHref(courseId);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const countText =
     typeof goalCount === "number"
       ? `${assetCount} 份课程材料 · ${goalCount} 个学习目标`
       : `${assetCount} 份课程材料`;
-  const canSeed = Boolean(opening && courseId && courseTitle && !archived);
+  const canSeed = Boolean(courseTitle && !archived);
 
   async function seedTodayPlan() {
     if (!canSeed || !courseId || !courseTitle || busy) return;
@@ -105,13 +103,13 @@ export function CourseStudyActions({
         {archived ? "课程已归档。" : current ? current.intentSummary : tasks[0]?.title ?? "从第一个主题开始。"}
       </p>
       {study.goal ? <p className="mt-1 text-xs leading-6 text-text-3">课程目标：{study.goal.targetDate ? `截至 ${study.goal.targetDate}` : "长期学习"} · 每周 {study.goal.weeklyMinutes} 分钟{study.goal.milestones?.length ? ` · ${study.goal.milestones.filter(item => item.status === "confirmed_by_learner").length}/${study.goal.milestones.length} 项成果由你确认` : ""}</p> : null}
-      {opening && courseId && !archived && goalContext?.mode === "exam" ? <p className="mt-2 text-sm text-accent">已进入考前练习{goalContext.daysRemaining !== null ? ` · 距目标 ${goalContext.daysRemaining} 天` : ""} <Link className={ui.quiet} href={objectHref(`/opening/courses/${courseId}/exam`)}>开始考前练习</Link></p> : null}
+      {!archived && goalContext?.mode === "exam" ? <p className="mt-2 text-sm text-accent">已进入考前练习{goalContext.daysRemaining !== null ? ` · 距目标 ${goalContext.daysRemaining} 天` : ""} <Link className={ui.quiet} href={objectHref(`/opening/courses/${courseId}/exam`)}>开始考前练习</Link></p> : null}
       <nav aria-label="课程学习方式" className="mt-3 flex flex-wrap items-center gap-2">
-        {opening && courseId ? <Link className={ui.primary} href={archived ? "#course-learning-records" : objectHref(studyHref)}>
+        <Link className={ui.primary} href={archived ? "#course-learning-records" : objectHref(studyHref)}>
           {archived ? "查看学习记录" : study.loading ? "打开学习" : current ? "继续学习" : enabled ? "开始学习" : "开始独立练习"}<ArrowRight size={14} aria-hidden="true" />
-        </Link> : <a className={ui.primary} href="#course-practice">开始独立练习<ArrowRight size={14} aria-hidden="true" /></a>}
-        <Link className={ui.quiet} href={objectHref(opening ? `/opening/library?tab=materials${courseId ? `&courseId=${encodeURIComponent(courseId)}` : ""}` : "/library?tab=materials")}>读材料</Link>
-        <Link className={ui.quiet} href={opening ? `/opening/library/new${courseId ? `?courseId=${encodeURIComponent(courseId)}` : ""}` : "/library/new"}>写笔记</Link>
+        </Link>
+        <Link className={ui.quiet} href={objectHref(`/opening/library?tab=materials&courseId=${encodeURIComponent(courseId)}`)}>读材料</Link>
+        <Link className={ui.quiet} href={`/opening/library/new?courseId=${encodeURIComponent(courseId)}`}>写笔记</Link>
         {canSeed ? <button type="button" className={ui.quiet} disabled={busy} onClick={() => void seedTodayPlan()}><CalendarPlus size={14} aria-hidden="true" />{busy ? "正在设置…" : "设为今日计划"}</button> : null}
       </nav>
       {study.loading ? <p role="status" className="mt-2 text-xs text-text-3">正在确认本课程的学习位置…</p> : null}

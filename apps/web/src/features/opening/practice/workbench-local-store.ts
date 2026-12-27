@@ -7,10 +7,24 @@ import type {
   WorkbenchDraftMode,
   WorkbenchSubject,
 } from "./workbench-contract";
+import { ASSIST_LOCK_TTL_MS } from "./workbench-identity";
 
 export const WORKBENCH_LOOP_STORAGE_KEY = "aistudy.workbench.loop.v1";
 const MAX_MASTERY_RECORDS = 1000;
+const MAX_COMPLETED_RETEST_HOOKS = 16;
 const MAX_STORAGE_CHARS = 512_000;
+
+function retainRetestHooks(hooks: readonly PersistedRetestHook[]): PersistedRetestHook[] {
+  // Active work shares the overall storage budget. Only completed history can expire.
+  const active = hooks
+    .filter((h) => h.completedAt === undefined)
+    .sort((a, b) => a.dueAt - b.dueAt || a.createdAt - b.createdAt);
+  const completed = hooks
+    .filter((h) => h.completedAt !== undefined)
+    .sort((a, b) => (b.completedAt ?? 0) - (a.completedAt ?? 0) || b.createdAt - a.createdAt)
+    .slice(0, MAX_COMPLETED_RETEST_HOOKS);
+  return [...active, ...completed];
+}
 
 export function getLocalDayKey(now = new Date()): string {
   const y = now.getFullYear();
@@ -39,13 +53,15 @@ export type PersistedMasteryEntry = Readonly<{
 }>;
 
 export const RETEST_HOOK_COOLDOWN_MS = 48 * 3600_000;
-export const ASSIST_LOCK_TTL_MS = 24 * 3600_000;
+export { ASSIST_LOCK_TTL_MS };
 
 /** 48h closed-book closing hook scheduled atomically on HTTP 200 when a learner peeks a general theorem (`○ 查阅`). */
 export type PersistedRetestHook = Readonly<{
   id: string;
   originalProblemId: string;
   followUpProblemId: string;
+  /** Original variant whose hint or correction was seen before the scheduled return. */
+  reviewedBeforeDue?: string;
   subject: WorkbenchSubject;
   nodeId: string;
   conceptTitle: string;
@@ -73,6 +89,8 @@ export type PersistedDraftSnapshot = Readonly<{
   limitValue: string;
   cs408Claims: readonly Cs408PageOutcome[];
   cs408TcpClaims?: readonly Cs408TcpClaim[];
+  // The same draft is still a correction after the question's 24 h lock expires.
+  practiceOnly?: true;
   updatedAt: number;
 }>;
 
@@ -290,6 +308,7 @@ export function loadWorkbenchLoopState(todayKey = getLocalDayKey()): WorkbenchLo
             Array.isArray(d.cs408TcpClaims) && d.cs408TcpClaims.every(isValidTcpClaim)
               ? d.cs408TcpClaims.slice(0, 12)
               : undefined,
+          practiceOnly: d.practiceOnly === true ? true : undefined,
           updatedAt: d.updatedAt,
         };
       }
@@ -314,7 +333,7 @@ export function loadWorkbenchLoopState(todayKey = getLocalDayKey()): WorkbenchLo
 
     const retestHooks: PersistedRetestHook[] = [];
     if (Array.isArray(parsed.retestHooks)) {
-      for (const rawHook of parsed.retestHooks.slice(0, 12)) {
+      for (const rawHook of parsed.retestHooks) {
         if (!rawHook || typeof rawHook !== "object") continue;
         const h = rawHook as Record<string, unknown>;
         if (
@@ -339,6 +358,7 @@ export function loadWorkbenchLoopState(todayKey = getLocalDayKey()): WorkbenchLo
             id: h.id.slice(0, 80),
             originalProblemId: h.originalProblemId.slice(0, 64),
             followUpProblemId: h.followUpProblemId.slice(0, 64),
+            ...(typeof h.reviewedBeforeDue === "string" ? { reviewedBeforeDue: h.reviewedBeforeDue.slice(0, 64) } : {}),
             subject: h.subject,
             nodeId: h.nodeId.slice(0, 80),
             conceptTitle: h.conceptTitle.slice(0, 100),
@@ -387,7 +407,7 @@ export function loadWorkbenchLoopState(todayKey = getLocalDayKey()): WorkbenchLo
       completedReviewIds,
       draftSnapshot,
       courseDraftSnapshots,
-      retestHooks,
+      retestHooks: retainRetestHooks(retestHooks),
       activeAssistLockByProblem: { ...activeAssistLockByProblem },
     };
   } catch {
@@ -395,11 +415,28 @@ export function loadWorkbenchLoopState(todayKey = getLocalDayKey()): WorkbenchLo
   }
 }
 
+// A tab left open before a hint or a change of variant must not revive an older booking.
+export function currentRetestHooks(state: WorkbenchLoopState, disk = loadWorkbenchLoopState(state.reviewDayKey)) {
+  const byId = new Map<string, PersistedRetestHook>();
+  for (const h of [...(disk.retestHooks ?? []), ...(state.retestHooks ?? [])]) {
+    const saved = byId.get(h.id);
+    if (saved && saved.createdAt > h.createdAt) continue;
+    if (saved?.createdAt === h.createdAt) {
+      if (saved.completedAt !== undefined) continue;
+      if (saved.reviewedBeforeDue && !h.reviewedBeforeDue) continue;
+      if (saved.reviewedBeforeDue && saved.followUpProblemId !== saved.reviewedBeforeDue &&
+          saved.followUpProblemId !== h.followUpProblemId) continue;
+    }
+    byId.set(h.id, h);
+  }
+  return retainRetestHooks([...byId.values()]);
+}
+
 export function saveWorkbenchLoopState(
   state: WorkbenchLoopState,
   options: { preserveExplicitReset?: boolean } = {},
-): void {
-  if (typeof window === "undefined") return;
+): boolean {
+  if (typeof window === "undefined") return false;
   try {
     // Dot Wave 8 R2 P1 #1/#2: Merge same-day completions & mastery with disk so two open tabs
     // never clobber each other's daily quota or ● records, and enforce shared MAX_STORAGE_CHARS budget.
@@ -426,26 +463,16 @@ export function saveWorkbenchLoopState(
       }
       const sameDayDiskToday = disk.reviewDayKey === state.reviewDayKey ? disk.reviewedTodayIds : [];
       const mergedToday = [...new Set([...sameDayDiskToday, ...state.reviewedTodayIds])].slice(-32);
-      const hookById = new Map<string, PersistedRetestHook>();
-      for (const h of [...(disk.retestHooks ?? []), ...(state.retestHooks ?? [])]) {
-        const existing = hookById.get(h.id);
-        if (
-          !existing ||
-          h.createdAt > existing.createdAt ||
-          (h.createdAt === existing.createdAt && existing.completedAt === undefined)
-        ) {
-          hookById.set(h.id, h);
-        }
-      }
       const mergedLocks: Record<string, ActiveAssistLock> = {
         ...(disk.activeAssistLockByProblem ?? {}),
         ...(state.activeAssistLockByProblem ?? {}),
       };
+      const prioritizedHooks = currentRetestHooks(state, disk);
       toWrite = {
         ...state,
         reviewedTodayIds: mergedToday,
         masteryByProblem: Object.fromEntries(masteryEntries),
-        retestHooks: [...hookById.values()].slice(0, 12),
+        retestHooks: prioritizedHooks,
         activeAssistLockByProblem: mergedLocks,
       };
     }
@@ -453,11 +480,12 @@ export function saveWorkbenchLoopState(
     if (serialized.length > MAX_STORAGE_CHARS) {
       // Never drop mastery/review progress because of an oversized draft; drop draftSnapshot first.
       serialized = JSON.stringify({ ...toWrite, draftSnapshot: null, courseDraftSnapshots: {} });
-      if (serialized.length > MAX_STORAGE_CHARS) return;
+      if (serialized.length > MAX_STORAGE_CHARS) return false;
     }
     window.localStorage.setItem(WORKBENCH_LOOP_STORAGE_KEY, serialized);
+    return true;
   } catch {
-    // Storage quota or private browsing mode: silently continue in memory
+    return false;
   }
 }
 
@@ -488,13 +516,14 @@ export function recordMasteryResult(
   if (mark === "●" && (!assistKind || assistKind === "none")) {
     for (const hook of hooks) {
       if (hook.completedAt !== undefined || hook.subject !== subject || hook.followUpProblemId !== safeId) continue;
+      if (hook.reviewedBeforeDue === safeId) continue;
       if (!fastForward48h && hook.dueAt > nowMs) continue;
       if (!target || hook.dueAt < target.dueAt || (hook.dueAt === target.dueAt && hook.createdAt < target.createdAt)) {
         target = hook;
       }
     }
   }
-  const entries = Object.entries({
+  const nextMastery: Record<string, PersistedMasteryEntry> = {
     ...state.masteryByProblem,
     [safeId]: {
       subject,
@@ -502,7 +531,27 @@ export function recordMasteryResult(
       ...(nextAssist ? { assistKind: nextAssist } : {}),
       updatedAt: nowMs,
     },
-  });
+  };
+  if (
+    target &&
+    target.originalProblemId &&
+    target.originalProblemId !== "__proto__" &&
+    target.originalProblemId !== "constructor" &&
+    target.originalProblemId !== "prototype"
+  ) {
+    const origPrev = Object.prototype.hasOwnProperty.call(state.masteryByProblem, target.originalProblemId)
+      ? state.masteryByProblem[target.originalProblemId]
+      : undefined;
+    if (origPrev && origPrev.subject === target.subject && origPrev.mark === "○") {
+      nextMastery[target.originalProblemId] = {
+        subject: target.subject,
+        mark: "●",
+        assistKind: "none",
+        updatedAt: nowMs,
+      };
+    }
+  }
+  const entries = Object.entries(nextMastery);
   if (entries.length > MAX_MASTERY_RECORDS) {
     entries.sort((a, b) => b[1].updatedAt - a[1].updatedAt);
     entries.length = MAX_MASTERY_RECORDS;
@@ -517,7 +566,27 @@ export function recordMasteryResult(
   };
 }
 
-/** Records a 24h local anti-laundering lock so refreshing the same problem never resets ○ back to ●. */
+export function markReviewedDraft(state: WorkbenchLoopState, problemId: string, helpAt?: number): WorkbenchLoopState {
+  let next = state;
+  if (helpAt !== undefined && state.retestHooks?.some(h => h.followUpProblemId === problemId && h.dueAt > helpAt && !h.completedAt)) {
+    const retestHooks = state.retestHooks.map(h =>
+      h.followUpProblemId === problemId && h.dueAt > helpAt && !h.completedAt ? { ...h, reviewedBeforeDue: problemId } : h,
+    );
+    next = { ...next, retestHooks };
+  }
+  if (state.draftSnapshot?.problemId === problemId && !state.draftSnapshot.practiceOnly) {
+    next = { ...next, draftSnapshot: { ...state.draftSnapshot, practiceOnly: true } };
+  }
+  for (const course of ["math", "cs408"] as const) {
+    const draft = state.courseDraftSnapshots?.[course];
+    if (draft?.problemId === problemId && !draft.practiceOnly) {
+      next = { ...next, courseDraftSnapshots: { ...next.courseDraftSnapshots, [course]: { ...draft, practiceOnly: true } } };
+    }
+  }
+  return next;
+}
+
+/** A fresh draft becomes eligible again after 24 h. An assisted draft remains a correction. */
 export function recordActiveAssistLock(
   state: WorkbenchLoopState,
   problemId: string,
@@ -529,7 +598,7 @@ export function recordActiveAssistLock(
   const existing = state.activeAssistLockByProblem?.[safeId];
   const nextKind = existing?.assistKind === "hint" ? "hint" : assistKind;
   return {
-    ...state,
+    ...markReviewedDraft(state, safeId, nowMs),
     activeAssistLockByProblem: {
       ...(state.activeAssistLockByProblem ?? {}),
       [safeId]: { problemId: safeId, assistKind: nextKind, lockedAt: nowMs },
@@ -544,7 +613,7 @@ export function hasActiveAssistLock(state: WorkbenchLoopState, problemId: string
   return lk;
 }
 
-/** Schedules an unseen 90-second isomorphic closed-book variant atomically on HTTP 200 (matures at +48h). */
+/** A lookup, a mistake and a later correction share the first scheduled return. */
 export function enqueueRetestHookFromLookup(
   state: WorkbenchLoopState,
   input: {
@@ -563,9 +632,10 @@ export function enqueueRetestHookFromLookup(
   const now = input.nowMs ?? Date.now();
   const dayKey = input.todayKey ?? getLocalDayKey(new Date(now));
   const hookId = `hook-${input.subject}-${input.originalProblemId}`;
-  const prev = (state.retestHooks ?? []).filter(
-    h => h.id !== hookId && h.originalProblemId !== input.originalProblemId,
-  );
+  const hooks = state.retestHooks ?? [];
+  const existing = hooks.find(h => h.id === hookId);
+  if (existing && (existing.completedAt === undefined || existing.completedAt >= now)) return state;
+  const prev = hooks.filter(h => h.id !== hookId);
   const nextHook: PersistedRetestHook = {
     id: hookId,
     originalProblemId: input.originalProblemId.slice(0, 64),
@@ -581,7 +651,7 @@ export function enqueueRetestHookFromLookup(
   };
   return {
     ...state,
-    retestHooks: [nextHook, ...prev].slice(0, 12),
+    retestHooks: retainRetestHooks([nextHook, ...prev]),
   };
 }
 
@@ -763,7 +833,10 @@ export function computeChapterTallies(state: WorkbenchLoopState): Readonly<{
   let mathPracticeDelta = 0;
   let cs408SolidDelta = 0;
   let cs408PracticeDelta = 0;
-  for (const entry of Object.values(state.masteryByProblem)) {
+  // The ledger keeps both the original id and its retest lookup key. Count that exercise once.
+  for (const [id, entry] of Object.entries(state.masteryByProblem)) {
+    const original = id.replace(/^(lhopital|page_bits):/, "");
+    if (original !== id && state.masteryByProblem[original]?.subject === entry.subject) continue;
     if (entry.subject === "cs408_pages" || entry.subject === "cs408_tcp") {
       if (entry.mark === "●") cs408SolidDelta += 1;
       else cs408PracticeDelta += 1;

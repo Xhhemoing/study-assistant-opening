@@ -24,7 +24,7 @@ import { ExternalAiCaptureCard } from "../imports-text/external-ai-capture-card"
 import { ProtocolBridgePanel } from "../protocol-bridge/protocol-bridge-panel";
 import { SuperAgentWorkspace, type AutoAnalyzeRequest } from "../super-agent/super-agent-workspace";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
-import { validConversationId } from "./conversation-links";
+import { syncPanelUrl, validConversationId, type SuggestionsTab } from "./conversation-links";
 
 /** 会话列表按最近更新排序，可按标题和最后一句过滤 */
 export function filterConversations(rows: readonly ConversationSummary[], query: string): ConversationSummary[] {
@@ -42,7 +42,6 @@ export function agentStartsFresh(selectedId: string | null): boolean {
   return selectedId === null;
 }
 
-type SuggestionsTab = "suggestions" | "memory" | "import";
 
 export type AgentWorkspaceMode = "chat" | "super";
 
@@ -64,19 +63,6 @@ function syncConversationUrl(id: string | null, clearContext = false, contextNon
     if (url.searchParams.get("context") === "none") url.searchParams.delete("context");
   } else {
     url.searchParams.delete("conversation");
-  }
-  window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
-}
-
-function syncPanelUrl(open: boolean, tab: SuggestionsTab) {
-  const url = new URL(window.location.href);
-  if (open) {
-    url.searchParams.set("panel", "suggestions");
-    if (tab !== "suggestions") url.searchParams.set("tab", tab);
-    else url.searchParams.delete("tab");
-  } else {
-    url.searchParams.delete("panel");
-    url.searchParams.delete("tab");
   }
   window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
 }
@@ -117,6 +103,7 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
   const [cmdOpen, setCmdOpen] = useState(false);
   const [narrowPanelViewport, setNarrowPanelViewport] = useState(false);
   const [compactViewport, setCompactViewport] = useState(false);
+  const [question, setQuestion] = useState<{ id: string; text: string }>();
   const [intakeDraft, setIntakeDraft] = useState<string | undefined>(undefined);
   const [otherTabStreaming, setOtherTabStreaming] = useState(false);
   const otherTabStreamingRef = useRef(false);
@@ -153,7 +140,7 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
     const payload = consumeAgentIntake(intakeId);
     if (payload?.text) {
       userInteractedRef.current = true;
-      setIntakeDraft(payload.text);
+      setQuestion({ id: intakeId, text: payload.text });
     }
     if (typeof window !== "undefined") {
       const url = new URL(window.location.href);
@@ -394,6 +381,7 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
     setCurrent(id);
     setMobileRailOpen(false);
     setIntakeDraft(undefined);
+    setQuestion(undefined);
     modeRef.current = "chat";
     setMode("chat");
     setActiveRunId(null);
@@ -472,7 +460,7 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
         {suggestionsTab === "suggestions" ? <><ReviewView api={api} embedded /><AssistantProposalInbox api={api} /></> : null}
       </div>
       <div id="agent-tabpanel-memory" role="tabpanel" aria-labelledby="agent-tab-memory" hidden={suggestionsTab !== "memory"} className="min-h-0 flex-1 overflow-y-auto">
-        {suggestionsTab === "memory" ? <div className="px-4 pb-6"><MemoryPanel api={api} /></div> : null}
+        {suggestionsTab === "memory" ? <div className="px-4 pb-6"><MemoryPanel api={api} conversationId={current} /></div> : null}
       </div>
       <div id="agent-tabpanel-import" role="tabpanel" aria-labelledby="agent-tab-import" hidden={suggestionsTab !== "import"} className="min-h-0 flex-1 overflow-y-auto">
         {suggestionsTab === "import" ? (
@@ -536,6 +524,7 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
       const draft = isChat
         ? document.querySelector<HTMLTextAreaElement>("[data-agent-workspace] textarea")?.value ?? ""
         : "";
+      setQuestion(undefined);
       setIntakeDraft(draft || undefined);
       const nextSelection: Selection = {
         id: null,
@@ -660,16 +649,16 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         <div
           data-agent-topbar="true"
-          className="flex h-(--topbar-h) shrink-0 items-center justify-between gap-2 border-b border-line/70 bg-bg/95 px-3.5 backdrop-blur-sm"
+          className="flex min-h-12 shrink-0 flex-wrap items-center justify-between border-b border-line/70 bg-bg min-[340px]:px-1 sm:gap-2 sm:px-4 [&_button]:min-h-11 [&_a]:min-h-11 max-sm:[&_a]:min-w-11 max-sm:[&_a]:justify-center max-sm:[&_button]:min-w-11 max-sm:[&_button]:justify-center"
         >
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 items-center sm:gap-2">
             <button type="button" className={`${ui.iconSm} lg:hidden`} aria-label="打开会话列表" aria-haspopup="dialog" aria-expanded={mobileRailOpen} onClick={event => { event.currentTarget.focus({ preventScroll: true }); setMobileRailOpen(true); }}><PanelLeftOpen size={15} aria-hidden="true" /></button>
             <button ref={expandRailTriggerRef} type="button" className={`${ui.iconSm} max-lg:hidden`} aria-label={railOpen ? "收起会话列表" : "展开会话列表"} aria-expanded={railOpen} onClick={() => { if (railOpen) setRailOpen(false); else { if (compactViewport && suggestionsOpen) setPanelState(false); setRailOpen(true); expandRailTriggerRef.current?.focus({ preventScroll: true }); } }}>
               {railOpen ? <PanelLeftClose size={15} aria-hidden="true" /> : <PanelLeftOpen size={15} aria-hidden="true" />}
             </button>
-            <div className="flex shrink-0 items-center gap-0.5 rounded-pill bg-surface-2 p-0.5" role="group" aria-label="工作区模式">
-              <button type="button" aria-pressed={mode === "chat"} onClick={() => switchMode("chat")} className={`whitespace-nowrap rounded-pill px-2 py-1 text-xs sm:px-3 sm:text-ui ${mode === "chat" ? "bg-surface font-medium text-text shadow-card" : "text-text-2"}`}>对话深挖</button>
-              <button type="button" aria-pressed={mode === "super"} onClick={() => switchMode("super")} className={`whitespace-nowrap rounded-pill px-2 py-1 text-xs sm:px-3 sm:text-ui ${mode === "super" ? "bg-surface font-medium text-text shadow-card" : "text-text-2"}`}>多步编排</button>
+            <div className="flex shrink-0 items-center text-sm text-text-2 [&_button]:whitespace-nowrap [&_button]:border-b-2 [&_button]:border-transparent [&_button]:px-1 sm:[&_button]:px-4" role="group" aria-label="工作区模式">
+              <button type="button" aria-pressed={mode === "chat"} onClick={() => switchMode("chat")} className="hover:text-text aria-pressed:border-studio-pine aria-pressed:font-semibold aria-pressed:text-studio-pine">对话</button>
+              <button type="button" aria-pressed={mode === "super"} onClick={() => switchMode("super")} className="hover:text-text aria-pressed:border-studio-pine aria-pressed:font-semibold aria-pressed:text-studio-pine">派任务</button>
             </div>
             <h1 className="sr-only">AI 助手</h1>
             <Link
@@ -687,7 +676,7 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
               <Plus size={14} aria-hidden="true" /><span className="hidden sm:inline">新对话</span><span className="sr-only sm:hidden">新对话</span>
             </Link>
           </div>
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="flex shrink-0 items-center sm:gap-1">
             <button type="button" className={`${ui.toolbarButton} max-sm:px-2`} aria-label="快捷命令" onClick={() => setCmdOpen(true)}>
               <Command size={13} aria-hidden="true" /><span className="hidden md:inline">⌘K</span>
             </button>
@@ -734,7 +723,7 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
                 onClick={() => switchMode(mode === "super" ? "chat" : "super")}
                 className="inline-flex min-h-6 items-center rounded-pill border border-line/80 bg-bg px-2.5 text-cap font-medium text-text-2 transition-colors hover:bg-surface-2 hover:text-text"
               >
-                {mode === "super" ? "切回对话深挖" : "用多步编排处理"}
+                {mode === "super" ? "回到对话" : "带入任务"}
               </button>
               {canUnlinkContext ? (
                 <button
@@ -781,8 +770,8 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
             </button>
           </div>
         ) : null}
-        {mode === "super" ? <SuperAgentWorkspace mode="agent" embedded initialRunId={activeRunId} initialCourseId={linkedCourseId ?? null} initialSourceId={linkedSourceId} initialAutoAnalyze={pendingAutoAnalyze} onAutoAnalyzeConsumed={handleAutoAnalyzeConsumed} onStartNewGuardChange={updateSuperStartNewGuard} /> : selection.id || selection.context || selection.error ? <OwnedAgentSession key={selection.key} selection={selection} api={api} interactionDisabled={Boolean(otherTabStreaming && !localStreamingSessionId)} onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={updateStartNewGuard} onLocalStreamChange={handleLocalStreamChange} onOpenImport={openImportDrawer} onSwitchToSuper={switchToSuperMode} onAnalyzeSources={triggerAnalyzeSources} />
-          : <div className="flex min-h-0 flex-1 flex-col"><ConversationSurface key={`${selection.key}:${intakeDraft ?? ""}`} agent startFresh interactionDisabled={Boolean(otherTabStreaming && !localStreamingSessionId)} initialDraft={intakeDraft} initialTitle="自由探索" onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={handleOrdinaryGuardChange} onLocalStreamChange={handleLocalStreamChange} onAgentOpenImport={openImportDrawer} onAgentSwitchSuper={switchToSuperMode} onAgentAnalyzeSources={triggerAnalyzeSources} /></div>}
+        {mode === "super" ? <SuperAgentWorkspace initialRunId={activeRunId} initialCourseId={linkedCourseId ?? null} initialSourceId={linkedSourceId} initialAutoAnalyze={pendingAutoAnalyze} onAutoAnalyzeConsumed={handleAutoAnalyzeConsumed} onStartNewGuardChange={updateSuperStartNewGuard} /> : selection.id || selection.context || selection.error ? <OwnedAgentSession key={selection.key} selection={selection} api={api} interactionDisabled={Boolean(otherTabStreaming && !localStreamingSessionId)} onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={updateStartNewGuard} onLocalStreamChange={handleLocalStreamChange} onOpenImport={openImportDrawer} onSwitchToSuper={switchToSuperMode} onAnalyzeSources={triggerAnalyzeSources} />
+          : <div className="flex min-h-0 flex-1 flex-col"><ConversationSurface key={`${selection.key}:${question?.id ?? ""}`} agent startFresh interactionDisabled={Boolean(otherTabStreaming && !localStreamingSessionId)} promptRequest={question} initialDraft={intakeDraft} initialTitle="自由探索" onConversationChange={onConversationChange} onStartNew={startFreshFromHeader} onStartNewGuardChange={handleOrdinaryGuardChange} onLocalStreamChange={handleLocalStreamChange} onAgentOpenImport={openImportDrawer} onAgentSwitchSuper={switchToSuperMode} onAgentAnalyzeSources={triggerAnalyzeSources} /></div>}
       </div>
 
       {narrowPanelViewport ? (

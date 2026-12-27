@@ -1,21 +1,16 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { createOpeningApi } from "../client/api";
 import { createOpeningLearningClient } from "../client/learning-client";
 import { summarizeLearningAggregate } from "@aistudy/domain";
-import { LearningAttemptForm } from "./attempt-form";
 import { LearningEvidenceEligibilityDetails } from "./eligibility-details";
 import { CourseHistory } from "./course-history";
 import { createCourseSummaryController, emptyCourseSummary, type CourseSummaryState } from "./course-summary-state";
-import { findRetestPrefill, parseRetestCandidateId, type RetestAttemptPrefill } from "./retest-attempt";
-import { collectSkillLabelOptions } from "./skill-label-options";
 import { LoadError, secondaryButtonClass } from "../design/ui";
 import type { LearningSummary } from "@aistudy/contracts";
 import type { LearningSummaryAggregate } from "@aistudy/contracts";
 import { useDiagnosticsEnabled } from "../settings/appearance-preferences";
 import type { LearningEvidenceEligibility } from "@aistudy/contracts";
-import { userFacingMessage } from "../../../lib/user-facing-error";
 
 const STATUS_LABEL: Record<LearningSummary["status"], string> = {
   unobserved: "尚无观察",
@@ -52,51 +47,6 @@ function nextStep(item: LearningSummary): string {
   if (item.status === "observed_independent") return "换一道题独立完成，继续确认；一次成功不代表掌握。";
   if (item.status === "needs_check") return "先查看作答记录，再继续练习核对结果。";
   return "先完成一次自己的尝试，再记录结果。";
-}
-
-export function CourseLearningView({ courseId, retest: retestProp = null }: { courseId: string; retest?: RetestAttemptPrefill | null }) {
-  const [revision, setRevision] = useState(0);
-  const [retest, setRetest] = useState<RetestAttemptPrefill | null>(retestProp);
-  const [retestNotice, setRetestNotice] = useState("");
-  const [skillLabels, setSkillLabels] = useState<string[]>([]);
-
-  useEffect(() => {
-    if (retestProp) { setRetest(retestProp); setRetestNotice(""); return; }
-    const candidateId = parseRetestCandidateId(typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("retest") : null);
-    if (!candidateId) { setRetest(null); setRetestNotice(""); return; }
-    let active = true;
-    setRetestNotice("正在读取补测预填…");
-    void createOpeningApi().listTasks().then(({ tasks }) => {
-      if (!active) return;
-      const found = findRetestPrefill(tasks, candidateId);
-      if (found) { setRetest(found); setRetestNotice(""); }
-      else { setRetest(null); setRetestNotice("找不到对应的补测任务，请从今天页重新进入。"); }
-    }).catch((reason: unknown) => {
-      if (!active) return;
-      setRetest(null);
-      setRetestNotice(userFacingMessage(reason, "无法读取补测预填"));
-    });
-    return () => { active = false; };
-  }, [courseId, retestProp]);
-
-  useEffect(() => {
-    let active = true;
-    void createOpeningLearningClient().getSummary(courseId).then((rows) => {
-      if (active) setSkillLabels(collectSkillLabelOptions(rows));
-    }).catch(() => { if (active) setSkillLabels([]); });
-    return () => { active = false; };
-  }, [courseId, revision]);
-
-  return (
-    <div className="space-y-6">
-      <section id="course-practice" className="scroll-mt-6 space-y-3" aria-labelledby="course-practice-heading">
-        <div><h2 id="course-practice-heading" className="text-sm font-semibold text-text">{retest ? "补测作答" : "独立练习"}</h2><p className="mt-1 text-xs leading-6 text-text-3">{retest ? "按补测提示完成作答，保存后查看反馈。" : "选择题目材料，写下答案或附上照片；保存后自动批改，判错了可以直接更正。"}</p></div>
-        {retestNotice ? <p className="text-xs leading-6 text-warn" role="status">{retestNotice}</p> : null}
-        <LearningAttemptForm key={`${courseId}:${retest?.retestId ?? "practice"}`} courseId={courseId} retest={retest} skillLabels={skillLabels} onRecorded={() => setRevision((value) => value + 1)} />
-      </section>
-      <CourseSummaryPanel key={`${courseId}:${revision}`} courseId={courseId} />
-    </div>
-  );
 }
 
 const aggregateStatusLabel: Record<ReturnType<typeof summarizeLearningAggregate>["recentComparableEvidence"]["status"], string> = {
@@ -171,7 +121,12 @@ export function CourseSummaryPanel({ courseId }: { courseId: string }) {
   const [state, setState] = useState<CourseSummaryState>(emptyCourseSummary);
   const controller = useMemo(() => createCourseSummaryController(createOpeningLearningClient().getSummaryPage,
     { courseId }, setState), [courseId]);
-  useEffect(() => { void controller.start(); return () => controller.cancel(); }, [controller]);
+  // Reading saved solutions records exposure and advances the history revision.
+  // Start the summary from that revision, never from a racing, older snapshot.
+  useEffect(() => {
+    setState(emptyCourseSummary());
+    return () => controller.cancel();
+  }, [controller]);
   const requirements = [...new Set(state.groups.flatMap(group => group.identity.requirementKey === null ? [] : [group.identity.requirementKey]))];
   const busy = state.status === "loading" || state.status === "loading_more";
   return <section id="course-learning-records" className="scroll-mt-6 space-y-3 border-t border-line pt-5" aria-labelledby="opening-learning-heading">
@@ -183,7 +138,7 @@ export function CourseSummaryPanel({ courseId }: { courseId: string }) {
     {state.status === "ready" && state.groups.length === 0 ? <p className="text-sm text-text-3">这门课程目前没有生效的学习观察。</p> : null}
     {state.status === "ready" && state.groups.length > 0 ? <ul className="divide-y divide-line border-y border-line">{state.groups.map(group => <SummaryGroup key={JSON.stringify([group.identity.skillLabel, group.identity.requirementKey])} group={group} courseId={courseId} />)}</ul> : null}
     {state.status === "ready" && state.nextCursor ? <button type="button" className={secondaryButtonClass} disabled={busy} onClick={() => void controller.loadMore()}>{busy ? "正在读取下一页…" : "继续加载摘要分组"}</button> : null}
-    <CourseHistory key={courseId} courseId={courseId} requirements={requirements} onChanged={() => void controller.refresh()} />
+    <CourseHistory key={courseId} courseId={courseId} requirements={requirements} onInitialRead={controller.start} onChanged={controller.refresh} />
   </section>;
 }
 

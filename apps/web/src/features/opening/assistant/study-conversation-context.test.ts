@@ -46,6 +46,10 @@ describe("study conversation entry", () => {
     expect(pinnedStudySourceProblem(context, [{ ...source, version: 1 }])).toContain("避免改用新版");
     expect(pinnedStudySourceProblem(context, [])).toContain("问题已保留");
     expect(studyContextReturnHref({ sourceId, sourceVersion: 0, page: 3 })).toContain(`source=${sourceId}&version=0&page=3`);
+    const photo = `/opening/practice?sourceId=${sourceId}`;
+    expect(studyContextReturnHref({ returnTo: photo })).toBe(photo);
+    expect(studyContextReturnHref({ returnTo: "/opening/practice?sourceId=bogus" })).toBeNull();
+    expect(studyContextReturnHref({ returnTo: `${photo}&fragment=private` })).toBeNull();
     expect(studyContextReturnHref(context)).toBe(context.returnTo);
     expect(studyContextReturnHref({ ...context, returnTo: "https://evil.example" })).toContain("/opening/library?");
     expect(studyContextReturnHref({ ...context, returnTo: "/opening/sprint" })).toBe("/opening/sprint");

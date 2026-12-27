@@ -1,4 +1,5 @@
 import type { LearningAttempt } from "@aistudy/contracts";
+import { studyContextReturnHref } from "../assistant/study-conversation-context";
 import type { CurrentStudyContext } from "../assistant/current-study-context";
 import type { TeachingToolsContext } from "./teaching-workspace";
 
@@ -13,12 +14,13 @@ export function teachingAssistantContext(value: TeachingToolsContext): CurrentSt
   // 讲解段落永远可以提问：资料版本无法锁定时只是不附带单一原文锚点（回答仍以真实引用为准），而不是拒绝提问。
   // 只有「题目尚未开始」才需要先开始本题，以便帮助记到这次作答上。
   const blockedReason = value.isQuestion && !learningAttempt ? "先开始或恢复本题，再围绕这道题提问。帮助会关联本次作答。" : undefined;
+  const lesson = { courseId: value.activity.courseId ?? undefined, activityId: value.activity.id,
+    ...(value.blockId ? { blockId: value.blockId, contentVersion: value.contentVersion } : {}) };
   return { isQuestion: value.isQuestion, learningAttempt, blockedReason,
-    context: { courseId: value.activity.courseId ?? undefined, activityId: value.activity.id, blockId: value.blockId ?? undefined,
-      contentVersion: value.contentVersion, attemptId: learningAttempt?.id, itemVersionId: learningAttempt?.itemVersionId ?? undefined,
+    context: { ...lesson, contentVersion: value.contentVersion, attemptId: learningAttempt?.id, itemVersionId: learningAttempt?.itemVersionId ?? undefined,
       purpose: "learning_help", label: value.unitTitle, fragment: value.unitText,
       ...(!questionBound && source && pinned ? { sourceId: source.sourceId, sourceVersion: version, page: source.page ?? undefined, chunkId: source.chunkId ?? undefined } : {}),
-      returnTo: value.activity.courseId ? `/opening/courses/${value.activity.courseId}/study` : "/opening/today" } };
+      returnTo: studyContextReturnHref(lesson) ?? "/opening/today" } };
 }
 
 export function spanPracticeEntryKey(courseId: string, mode: string, problemId: string, retestId?: string, newEvidenceEventId?: string): string {

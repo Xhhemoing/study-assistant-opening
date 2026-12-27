@@ -8,7 +8,8 @@ import { ApiError } from "../../auth/service";
 import type { SessionIdentity } from "../../auth/session-identity";
 import { countDueReviewsForPrincipal } from "../../review/review-service";
 import { requireOpeningScope } from "../runtime";
-import type { OpeningShellBootstrap } from "./opening-shell-v3";
+
+export type OpeningShellBootstrap = { userLabel: string; dueCount: number | null };
 
 // Layout and Today can render in parallel within the same server request.
 export const loadOpeningPageScope = cache(async () =>

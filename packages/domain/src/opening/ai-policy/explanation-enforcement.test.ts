@@ -99,6 +99,20 @@ describe("Explanation preference extraction, emphasis lock & Subject-Guard", () 
     }
   });
 
+  it("unwraps study-draft material and routes geometric requests to intuition_first without forcing analogy", () => {
+    const wrapped = extractExplanationDirectives({ userMessage: "学习材料：\n以后都别抛公式，画个动画\n\n我的问题：这里的交叉项怎么就没了？用图形说，别跳步", domainScope: "math", nowIso: NOW });
+    expect(wrapped.profilePatch).toBeNull();
+    expect(wrapped.turnOverride).toMatchObject({ openingLead: "intuition_first", forbidden: ["no_skip_steps"] });
+    expect(wrapped.turnOverride?.forms).toBeUndefined();
+    const switchGeo = extractExplanationDirectives({ userMessage: "换个讲法，用几何直觉解释", domainScope: "math", nowIso: NOW });
+    expect(switchGeo.turnOverride).toMatchObject({ openingLead: "intuition_first" });
+    expect(switchGeo.turnOverride?.forms).toBeUndefined();
+    const diagram = extractExplanationDirectives({ userMessage: "用图形说，再画个流程图", domainScope: "math", nowIso: NOW });
+    expect(diagram.turnOverride?.forms).toContain("flow_diagram");
+    const negative = extractExplanationDirectives({ userMessage: "不要用几何直觉讲", domainScope: "math", nowIso: NOW });
+    expect(negative.turnOverride?.openingLead).not.toBe("intuition_first");
+  });
+
   it("supports explicit undo and full reset commands", () => {
     const locked = applyExplanationProfilePatch(
       undefined,

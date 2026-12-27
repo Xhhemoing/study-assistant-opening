@@ -2,8 +2,8 @@ import {beforeEach,describe,expect,it,vi} from 'vitest';
 import type {Scope} from '@aistudy/contracts';
 import {assertOpeningCourseRouteCurrent} from './opening-course-route-origin';
 import {fieldValue,sqlSimulation,unexpected} from './opening-resident-f7-sql-simulation';
-const ports=vi.hoisted(()=>({course:vi.fn(),requirements:vi.fn(),materials:vi.fn(),chunks:vi.fn(),observations:vi.fn(),goal:vi.fn(),retest:vi.fn()}));
-vi.mock('./opening-course-route-read',()=>({assertCourseRouteCourse:ports.course,readCourseRequirements:ports.requirements,readCourseRouteMaterials:ports.materials,readCourseRouteSourceChunks:ports.chunks,readCourseRouteObservations:ports.observations}));
+const ports=vi.hoisted(()=>({course:vi.fn(),requirements:vi.fn(),materials:vi.fn(),chunks:vi.fn(),observationId:vi.fn(),goal:vi.fn(),retest:vi.fn()}));
+vi.mock('./opening-course-route-read',()=>({assertCourseRouteCourse:ports.course,readCourseRequirements:ports.requirements,readCourseRouteMaterials:ports.materials,readCourseRouteSourceChunks:ports.chunks,readOpeningCourseRouteActivityObservationId:ports.observationId}));
 vi.mock('./opening-learning-goals',()=>({readLearningGoal:ports.goal}));
 vi.mock('./opening-course-route-retest-state',()=>({assertOpeningCourseRouteRetestCurrent:ports.retest}));
 const id=(n:number)=>`${String(n).padStart(8,'0')}-1111-4111-8111-111111111111`;
@@ -23,7 +23,7 @@ function fixture(opts:{activity?:Partial<Activity>;task?:Partial<Task>|null;miss
   return unexpected(q);
  });return {...f,activity};
 }
-beforeEach(()=>{vi.clearAllMocks();ports.course.mockResolvedValue(undefined);ports.requirements.mockResolvedValue([requirement]);ports.goal.mockResolvedValue({revision:2,courseIds:[courseId],lifecycle:'active'});ports.materials.mockResolvedValue([{sourceId,sourceVersion:1,available:true}]);ports.chunks.mockResolvedValue([{id:id(11),sourceId,sourceVersion:1,page:1}]);ports.observations.mockResolvedValue({raw:[]});ports.retest.mockResolvedValue(undefined)});
+beforeEach(()=>{vi.clearAllMocks();ports.course.mockResolvedValue(undefined);ports.requirements.mockResolvedValue([requirement]);ports.goal.mockResolvedValue({revision:2,courseIds:[courseId],lifecycle:'active'});ports.materials.mockResolvedValue([{sourceId,sourceVersion:1,available:true}]);ports.chunks.mockResolvedValue([{id:id(11),sourceId,sourceVersion:1,page:1}]);ports.observationId.mockResolvedValue(null);ports.retest.mockResolvedValue(undefined)});
 describe('F7: route origin delegates delayed retest currentness after route checks',()=>{
  it('valid delayed route forwards original transaction and scope before task lookup',async()=>{
   const f=fixture();let countAtRetest=-1;ports.retest.mockImplementationOnce(async()=>{countAtRetest=f.queries.length});
@@ -61,12 +61,12 @@ describe('F7: route origin delegates delayed retest currentness after route chec
  });
  it('stale origin observation blocks retest before task query',async()=>{
   const route={...context,originActivityId:id(12),originObservationId:id(13)};
-  ports.observations.mockResolvedValue({raw:[{id:id(14),activityId:id(12),occurredAt:'2026-01-02T00:00:00.000Z'}]});const f=fixture({activity:{goal_json:{courseRoute:route}}});
+  ports.observationId.mockResolvedValue(id(14));const f=fixture({activity:{goal_json:{courseRoute:route}}});
   await expect(assertOpeningCourseRouteCurrent(f.sql,scope,activityId)).rejects.toMatchObject({code:'CONFLICT'});expect(ports.retest).not.toHaveBeenCalled();expect(f.queries).toHaveLength(1);
  });
  it('current origin observation permits retest and task checks',async()=>{
   const route={...context,originActivityId:id(12),originObservationId:id(13)};
-  ports.observations.mockResolvedValue({raw:[{id:id(13),activityId:id(12),occurredAt:'2026-01-02T00:00:00.000Z'}]});const f=fixture({activity:{goal_json:{courseRoute:route}}});
+  ports.observationId.mockResolvedValue(id(13));const f=fixture({activity:{goal_json:{courseRoute:route}}});
   await expect(assertOpeningCourseRouteCurrent(f.sql,scope,activityId)).resolves.toEqual(route);expect(ports.retest).toHaveBeenCalledOnce();expect(f.queries).toHaveLength(2);
  });
  it.each([

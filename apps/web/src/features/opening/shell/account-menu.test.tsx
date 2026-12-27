@@ -24,7 +24,7 @@ describe("every-page more menu", () => {
     const trigger = host.querySelector<HTMLButtonElement>('[aria-label="更多"]')!;
     await act(async () => trigger.click());
     const dialog = document.querySelector('[role="dialog"]');
-    for (const href of ["/opening/assistant", "/opening/settings/learning", "/opening/suggestions", "/opening/settings", "/opening/settings/export"]) {
+    for (const href of ["/opening/agent", "/opening/settings/learning", "/opening/agent?panel=suggestions", "/opening/settings", "/opening/settings/export"]) {
       expect(dialog?.querySelector(`a[href="${href}"]`)).not.toBeNull();
     }
     for (const href of ["/opening/today", "/opening/review", "/opening/library", "/opening/sprint", "/opening/search"]) {
@@ -39,7 +39,7 @@ describe("every-page more menu", () => {
 it("opens the single suggestions inbox with its own pending count", async () => {
   await act(async () => root.render(<OpeningAccountMenu userLabel="" pendingCount={3} focusMode={false} onToggleFocus={() => {}} onLogout={() => {}} logoutPending={false} />));
   await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="更多"]')!.click());
-  expect(document.querySelector('a[href="/opening/suggestions"]')?.textContent).toBe("待确认建议 · 3");
+  expect(document.querySelector('a[href="/opening/agent?panel=suggestions"]')?.textContent).toBe("待确认建议 · 3");
   expect(document.querySelector('a[href="/opening/settings/learning"]')?.textContent).toBe("学习安排");
 });
 it("loads the running release version only when the account menu opens", async () => {
@@ -77,7 +77,7 @@ it("switches interface language live between zh and en, persists preference, and
   expect(enButton.getAttribute("aria-pressed")).toBe("true");
   expect(host.querySelector<HTMLButtonElement>('[aria-label="More"]')).not.toBeNull();
   expect(document.querySelector('a[href="/opening/settings/learning"]')?.textContent).toBe("Study plan");
-  expect(document.querySelector('a[href="/opening/suggestions"]')?.textContent).toBe("Pending suggestions · 2");
+  expect(document.querySelector('a[href="/opening/agent?panel=suggestions"]')?.textContent).toBe("Pending suggestions · 2");
   expect(document.querySelector('a[href="/opening/settings"]')?.textContent).toBe("Settings");
 
   await act(async () => zhButton.click());

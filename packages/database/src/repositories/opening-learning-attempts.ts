@@ -9,6 +9,7 @@ import { captureOpeningLearnerShadowPredictions } from "./opening-learner-shadow
 import { assertOpeningSpanTutorOriginCurrent } from "./opening-span-tutor-origin";
 import { assertOpeningCourseRouteCurrent } from "./opening-course-route-origin";
 import { courseRouteActivityContextSchema, reservedRetestQualificationSchema } from "@aistudy/contracts";
+import { assertMatrixPractice } from "./opening-matrix-evaluation";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { Sql, TransactionSql } from "postgres";
@@ -132,6 +133,12 @@ export async function createOpeningLearningAttemptInTx(tx: TransactionSql, scope
     if (!isDeepStrictEqual(replayIntent, intent)) throw learningError("CONFLICT", "attempt clientKey payload conflict");
     const trusted = await readOpeningSpanCourseAttempt(tx, scope, replay[0], courseSpan);
     return { ...await readMappedAttempt(tx, scope, replay[0]), ...(trusted ? { courseRequirement: trusted.binding.requirement } : {}) };
+  }
+  if (input.matrixExercise) {
+    const current = sourceVersions[input.matrixExercise.sourceId];
+    if (input.matrixExercise.sourceVersion !== undefined && input.matrixExercise.sourceVersion !== current)
+      throw learningError("CONFLICT", "对话关联的材料已更新，请核对原文后再开始。");
+    await assertMatrixPractice(tx, scope, courseId, input.matrixExercise, current);
   }
   if (repair) {
     const prefix = `${"courseBinding" in repair ? "span-prerequisite" : "span-repair"}:${String(session.activity_id)}:v1:variant:retry:`;

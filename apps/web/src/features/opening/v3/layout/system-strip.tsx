@@ -54,7 +54,10 @@ export function SingleSystemStrip({
       setOffline(navigator.onLine === false);
     }
     const onOffline = () => setOffline(true);
-    const onOnline = () => setOffline(false);
+    const onOnline = () => {
+      setOffline(false);
+      setDetailOpen(false);
+    };
     window.addEventListener("offline", onOffline);
     window.addEventListener("online", onOnline);
     const unsubscribe = subscribeStorageTier(next => setStorageTier(next));
@@ -93,20 +96,20 @@ export function SingleSystemStrip({
 
   const summary =
     offline && showStorage
-      ? "离线 · 当前为无痕暂存（点此查看影响）"
+      ? "当前离线 · 存储受限，草稿仅留本页"
       : offline
-        ? "离线模式 · 进度暂存本机，联网后自动同步"
+        ? "当前离线 · 联网后请重试未完成操作"
         : "当前浏览器处于无痕模式或存储受限，关闭页面后未登录草稿不会保留";
 
   const detail =
     offline && showStorage
-      ? "当前未联网且浏览器限制本地缓存：已打开的页面仍可浏览，关闭页面后未同步草稿不会保留，建议联网后再离开。"
+      ? "当前未联网且浏览器限制本地缓存：已输入的内容仅保留在当前页面，关闭后不会保留，恢复联网后请重试未完成的操作。"
       : offline
-        ? "可继续复习已缓存的闪卡与编辑草稿；AI 对话与云端验算将在恢复联网后可用。"
+        ? "当前未联网，已输入的内容仍在本页。恢复连接后请重试未完成的操作。"
         : "学习进度在登录后仍会同步至云端，仅本机临时草稿与录音分片在关闭页面后不会保留。";
 
   return (
-    <div data-system-strip={offline ? "offline" : "storage"} className="mx-3 mt-2">
+    <div data-system-strip={offline ? "offline" : "storage"} role="status" className="mx-3 mt-2">
       <div className="flex min-h-9 max-h-10 items-center justify-between gap-2 rounded-pill border border-warn/35 bg-warn-soft px-3.5 text-xs text-warn">
         <button
           type="button"

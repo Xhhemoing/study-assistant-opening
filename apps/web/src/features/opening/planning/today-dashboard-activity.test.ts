@@ -4,8 +4,6 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { TodayResumeBody } from "./today-resume-view";
-import { TeachingActivityEmpty, TeachingActivityPanel } from "../teaching/activity-panel";
 import type { ActivitySpecClientInit, TeachingActivity } from "@aistudy/contracts";
 import { pickCurrentTeachingActivity, todayActivityCtaLabel } from "../teaching/today-activity";
 import {
@@ -36,16 +34,6 @@ const activity: TeachingActivity = {
 };
 
 describe("Today teaching-activity CTA semantics (CT-03)", () => {
-  it("shows one first-course action only after a successful empty course read", () => {
-    const empty = renderToStaticMarkup(createElement(TodayResumeBody, { state: { kind: "empty", courses: { status: "ready", items: [] } } }));
-    expect(empty).toContain("添加第一门课");
-    expect(empty.match(/<a\b/g)).toHaveLength(1);
-    expect(empty).toContain('href="/opening/courses/new"');
-    for (const state of [{ kind: "empty" as const }, { kind: "empty" as const, courses: { status: "error" as const } },
-      { kind: "empty" as const, courses: { status: "ready" as const, items: [{ id: "course", title: "归档课程", archivedAt: "2026-10-01T00:00:00Z" }] } }]) {
-      expect(renderToStaticMarkup(createElement(TodayResumeBody, { state }))).not.toContain("添加第一门课");
-    }
-  });
   it("asks for a learning intent before creating an empty first activity", () => {
     expect(planTodayPrimaryCta(null, null, false)).toEqual({ kind: "setup" });
     expect(planTodayPrimaryCta(activity, null, false)).toMatchObject({ kind: "focus-existing" });
@@ -53,68 +41,6 @@ describe("Today teaching-activity CTA semantics (CT-03)", () => {
   it("uses 继续学习 when a resumable activity exists, else 开始学习", () => {
     expect(todayActivityCtaLabel(pickCurrentTeachingActivity([activity]))).toBe("继续学习");
     expect(todayActivityCtaLabel(null)).toBe("开始学习");
-  });
-
-  it("renders activity panel with honest generateStatus and demoted assistant link", () => {
-    const html = renderToStaticMarkup(
-      createElement(TeachingActivityPanel, {
-        activity,
-        assistantHref: "/opening/assistant?conversation=11111111-1111-4111-8111-111111111111",
-      }),
-    );
-    expect(html).toContain("当前教学活动");
-    expect(html).toContain("今日主题学习");
-    expect(html).toContain("生成排队中");
-    expect(html).toContain("不会假装");
-    expect(html).toContain("打开自由对话（次要）");
-    expect(html).toContain("/opening/assistant?conversation=");
-  });
-
-  it("empty main pane offers 开始学习 without embedding AssistantView", () => {
-    const html = renderToStaticMarkup(
-      createElement(TeachingActivityEmpty, { onStart: () => undefined }),
-    );
-    expect(html).toContain("开始学习");
-    expect(html).toContain("AI 主讲需要先配置模型并开启教学功能");
-    expect(html).toContain("先聊一个问题");
-    expect(html).not.toContain("AssistantView");
-  });
-
-  it("resume body shows 继续学习 when an activity is supplied", () => {
-    const html = renderToStaticMarkup(
-      createElement(TodayResumeBody, {
-        state: {
-          kind: "ready",
-          continueItem: {
-            conversationId: "11111111-1111-4111-8111-111111111111",
-            title: "线性代数答疑",
-          },
-        },
-        activity,
-      }),
-    );
-    expect(html).toContain("继续学习");
-    expect(html).toContain("打开自由对话（次要）");
-  });
-
-  it("resume body demotes conversation continue to a secondary quiet link", () => {
-    const html = renderToStaticMarkup(
-      createElement(TodayResumeBody, {
-        state: {
-          kind: "ready",
-          continueItem: {
-            conversationId: "11111111-1111-4111-8111-111111111111",
-            title: "线性代数答疑",
-            lastUserText: "如何判断矩阵可逆？",
-          },
-        },
-      }),
-    );
-    expect(html).toContain('data-today-primary-cta="true"');
-    expect(html).toContain("开始学习");
-    expect(html).toContain('href="/opening/today"');
-    expect(html).toContain("打开自由对话（次要）");
-    expect(html).toContain("/opening/assistant?conversation=11111111-1111-4111-8111-111111111111");
   });
 });
 
@@ -178,7 +104,7 @@ describe("V2-10 teaching workspace gate (Today wire)", () => {
     expect(html).toContain("主讲正文");
     expect(html).toContain('aria-label="选择学习单元"');
     expect(html).not.toContain("学习设置");
-    expect(html).not.toMatch(/<a\b[^>]*href="\/opening\/assistant/);
+    expect(html).not.toMatch(/<a\b[^>]*href="\/opening\/agent/);
 
     const host = document.createElement("div");
     document.body.appendChild(host);
@@ -202,7 +128,7 @@ describe("V2-10 teaching workspace gate (Today wire)", () => {
       expect(outline.textContent).toContain("学习目录");
       expect(outline.querySelector('button[aria-current="step"]')).not.toBeNull();
       expect(outline.textContent).not.toContain("学习设置");
-      expect(outline.querySelector('a[href="/opening/assistant"]')).toBeNull();
+      expect(outline.querySelector('a[href="/opening/agent"]')).toBeNull();
     } finally {
       await act(async () => root.unmount());
       host.remove();
@@ -252,7 +178,7 @@ describe("V2-16 teaching loop UI trial dual-gate (Today wire)", () => {
   it("honest empty copy names both flags and demotes free chat", () => {
     const html = renderToStaticMarkup(
       createElement(TeachingLoopTrialEmpty, {
-        assistantHref: "/opening/assistant",
+        assistantHref: "/opening/agent",
         loopEnabled: true,
         workspaceEnabled: false,
       }),

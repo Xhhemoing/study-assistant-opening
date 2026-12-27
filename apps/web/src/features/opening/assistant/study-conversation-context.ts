@@ -25,7 +25,13 @@ function allowedReturn(value: string): boolean {
   if (!value.startsWith("/opening/") || value.includes("\\")) return false;
   try {
     const url = new URL(value, "https://study.invalid");
-    return url.origin === "https://study.invalid" && (["/opening/library", "/opening/cards", "/opening/review", "/opening/today", "/opening/sprint"].includes(url.pathname) || /^\/opening\/courses\/[0-9a-f-]{36}(?:\/study(?:\/span|\/matrix)?)?$/.test(url.pathname));
+    if (url.origin !== "https://study.invalid") return false;
+    if (url.pathname === "/opening/practice") {
+      const query = url.searchParams;
+      return !url.hash && query.getAll("sourceId").length === 1 && query.getAll("conversation").length <= 1
+        && [...query].every(([name, id]) => (name === "sourceId" || name === "conversation") && z.string().uuid().safeParse(id).success);
+    }
+    return (["/opening/library", "/opening/cards", "/opening/review", "/opening/today", "/opening/sprint"].includes(url.pathname) || /^\/opening\/courses\/[0-9a-f-]{36}(?:\/study(?:\/span|\/matrix)?)?$/.test(url.pathname));
   } catch { return false; }
 }
 const integerQuery = z.string().regex(/^(0|[1-9]\d*)$/).transform(Number).pipe(z.number().int().nonnegative());
@@ -57,7 +63,7 @@ export function studyConversationHref(context: StudyConversationContext): string
   for (const [key, value] of Object.entries(rest)) if (value !== undefined) params.set(key, String(value));
   if (sourceId) params.set("source", sourceId);
   if (sourceVersion !== undefined) params.set("version", String(sourceVersion));
-  return `/opening/assistant?${params}`;
+  return `/opening/agent?${params}`;
 }
 
 export function legacyStudyConversationIdentity(context?: StudyConversationContext | null): string {

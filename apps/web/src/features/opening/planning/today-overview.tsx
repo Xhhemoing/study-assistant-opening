@@ -4,7 +4,7 @@ import type { LearningResume, TaskItem } from "@aistudy/contracts";
 import type { OpeningApi } from "../client/api";
 import { secondaryButtonClass, ui } from "../design/ui";
 import type { TodayCourse, TodayResumeState } from "./today-read";
-import { ContinueCard } from "./continue-card";
+import { ContinueCard, type ActivityContext } from "./continue-card";
 
 type TodayPlan = Awaited<ReturnType<OpeningApi["getToday"]>>;
 
@@ -53,7 +53,7 @@ export function TodayLearningContext({
   estimateMinutes?: number | null;
   finished?: { title: string; count: number } | null;
   item?: TodayResumeState["continueItem"];
-  activity?: { title: string; courseId: string | null; id?: string; contentVersion?: number } | null;
+  activity?: ActivityContext | null;
   resume?: LearningResume | null;
   courseTitle?: string | null;
   course?: TodayCourse | null;

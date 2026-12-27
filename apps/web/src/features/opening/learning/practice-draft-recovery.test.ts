@@ -27,4 +27,9 @@ it("shows archived raw answers and a restore action alongside a nondestructive n
   expect(html).toContain("original &lt;answer&gt;");
   expect(html).toContain("继续这次练习");
   expect(html).toMatch(/readonly=""/i);
+  saved.observationId = crypto.randomUUID();
+  const submitted = renderToStaticMarkup(createElement(PracticeDraftShelf, { continuity }));
+  expect(submitted).toContain("已交原稿（1）");
+  expect(submitted).toContain("查看这次作答");
+  expect(submitted).not.toContain("未完成的练习");
 });

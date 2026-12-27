@@ -8,6 +8,7 @@ import { getSpanProblem, solveSpanProblem, verifySpanAnswer, SPAN_REQUIREMENT_KE
 import type { Sql } from "postgres";
 import { emptyPracticeDraft, writePracticeDraft, readPracticeDraft, parsePracticeDraftCollection } from "../../learning/practice-draft-storage";
 import { spanPracticeScope } from "./span-practice";
+import { useCurrentStudyContext } from "../../assistant/current-study-context";
 import { SpanLessonSession } from "./span-lesson-session";
 import { createSpanStudySession } from "../../study-session/adapters/span";
 import { createSpanSessionService } from "./session-service";
@@ -22,7 +23,12 @@ vi.mock("../../client/learning-client", () => ({ createOpeningLearningClient: ()
 vi.mock("../../learning/practice-draft", async original => ({ ...await original<typeof import("../../learning/practice-draft")>(), readPracticeRecord: mocks.read }));
 vi.mock("./span-hint-client", async original => ({ ...await original<typeof import("./span-hint-client")>(), requestSpanHint: mocks.hint }));
 vi.mock("../../v3/motion/view-transition", async original => ({ ...await original<typeof import("../../v3/motion/view-transition")>(), useTransitionRouter: () => ({ push: mocks.push }) }));
-vi.mock("./span-lesson", () => ({ SpanLesson: () => <p>旧复测流程</p> }));
+vi.mock("../learner-state-card", () => ({ LearnerStateCard: () => null }));
+vi.mock("../study-intent-controls", () => ({ StudyIntentControls: () => null }));
+vi.mock("./span-tutor-control", () => ({ SpanTutorControl: () => null }));
+Object.assign(HTMLDialogElement.prototype, {
+  close(this: HTMLDialogElement) { this.open = false; }, showModal(this: HTMLDialogElement) { this.open = true; },
+});
 vi.mock("./span-session-summary", () => ({ SpanSessionSummary: () => <p>原小结</p> }));
 vi.mock("../../planning/plan-service", () => ({ createOpeningPlanService: () => ({ listTasks: async () => [] }) }));
 vi.mock("@aistudy/database", async original => ({ ...await original<typeof import("@aistudy/database")>(),
@@ -90,8 +96,12 @@ beforeEach(() => {
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
+function RetestContext() {
+  const binding = useCurrentStudyContext();
+  return <output data-binding={binding?.learningAttempt?.id} data-blocked={binding?.blockedReason}>{binding?.context.returnTo}</output>;
+}
 async function render(session: SpanLessonSnapshot, alias: string) {
-  await act(async () => root.render(<SpanLessonSession courseId={session.courseId} sourceIds={session.sourceIds} sourceLoadError={false} initialActivityId={session.activityId} delayedRetestId={alias} />));
+  await act(async () => root.render(<><RetestContext /><SpanLessonSession courseId={session.courseId} sourceIds={session.sourceIds} sourceLoadError={false} initialActivityId={session.activityId} delayedRetestId={alias} /></>));
 }
 async function click(text: string) {
   const node = [...host.querySelectorAll("button")].find(button => button.textContent?.includes(text) || button.getAttribute("aria-label") === text);
@@ -174,10 +184,17 @@ it("keeps delivered help without restoring or actively requesting hints before t
   port.edit({ membership: "in_span", coefficients: ["1", "1"] }); mocks.submitAttempt.mockRejectedValue(new Error("stop"));
   await expect(port.primary()).rejects.toThrow("stop"); expect(mocks.submitAttempt.mock.calls[0]![1]).toMatchObject({ assistance: "revealed", retestId: alias });
 });
-it("flag off keeps the original entry and an unconfirmed alias never opens a new draft", async () => {
-  const { session, attempt, alias } = fixture(); configure(session, attempt, alias); mocks.enabled = false;
-  await render(session, alias); expect(host.textContent).toContain("旧复测流程");
-  await act(async () => root.unmount()); root = createRoot(host); mocks.enabled = true;
+it.each([false, true])("a valid retest always uses the same session and a wrong alias never starts a draft (%s)", async enabled => {
+  const { session, attempt, alias } = fixture(); configure(session, attempt, alias); mocks.enabled = enabled;
+  await render(session, alias);
+  expect(host.querySelectorAll("[data-primary-action]")).toHaveLength(1);
+  expect(host.querySelector("ol[aria-label='学习对话']")).not.toBeNull();
+  expect(host.querySelector("fieldset[aria-label='本次学习意图']")).toBeNull();
+  const binding = host.querySelector("output")!;
+  expect(binding.dataset.blocked).toContain("独立提交"); expect(binding.dataset.binding).toBeUndefined();
+  expect(new URL(binding.textContent!, "https://study.invalid").searchParams.get("retest")).toBe(alias);
+  expect(mocks.hint).not.toHaveBeenCalled();
+  await act(async () => root.unmount()); root = createRoot(host); sessionStorage.clear();
   await render(session, uuid()); expect(host.textContent).toContain("本次学习不属于当前课程或复测任务");
   expect(mocks.submitAttempt).not.toHaveBeenCalled(); expect(sessionStorage.length).toBe(0);
 });

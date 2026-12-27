@@ -374,6 +374,7 @@ export {
 } from "./opening/adaptive-template-engine";
 export {
   evaluateMathExpression,
+  hasAmbiguousNumberJoin,
   verifyMath1Subpart,
   type Math1MasteryOutcome,
   type Math1TrapMatcher,
@@ -604,7 +605,12 @@ export * from "./opening/deidentified-dataset";
 export * from "./opening/structural-variant-blind-test";
 export * from "./opening/universal-study-kernel";
 export * from "./opening/exam-pack-compiler";
-export { normalizeMathExpr } from "./opening/study-packs/engine";
+export {
+  areScalarMathExpressionsEquivalent,
+  evaluatePackAttempt,
+  normalizeCaseAwareMathTarget,
+  normalizeMathExpr,
+} from "./opening/study-packs/engine";
 export * from "./opening/share/catalog";
 export * from "./opening/share/try-duel-hash";
 export {

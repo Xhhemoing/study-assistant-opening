@@ -181,9 +181,15 @@ export const sourceChunkSchema = z
   .strict();
 
 /** Optional locators for in-app source viewer deep-links (cite Package D). */
+/** One-based positions are always relative to the original versioned chunk. */
+export function citationParagraphs(text: string): string[] {
+  return text.split(/\r?\n[ \t]*\r?\n/u).map(part => part.trim()).filter(Boolean);
+}
+
 export const citationSchema = z
   .object({
     chunkId: uuidSchema,
+    paragraph: z.number().int().positive().optional(),
     sourceId: uuidSchema,
     sourceVersion: z.number().int().nonnegative(),
     label: z.string().min(1).max(240),

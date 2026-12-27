@@ -59,7 +59,7 @@ describe("Today general-purpose home entry", () => {
       if (Array.isArray(value)) value.forEach(item => params.append(key, item));
       else if (value !== undefined) params.append(key, value);
     }
-    const expectedHref = `/opening/assistant?${params}`;
+    const expectedHref = `/opening/agent?${params}`;
     const originalEntry = assistantEntry(expectedHref);
     expect(Boolean(originalEntry.conversation || originalEntry.context || originalEntry.error || originalEntry.fresh)).toBe(true);
     await expect(OpeningTodayPage({ searchParams: Promise.resolve(query) })).rejects.toThrow(`REDIRECT:${expectedHref}`);
@@ -70,27 +70,32 @@ describe("Today general-purpose home entry", () => {
 
   it.each(["task", "focusTask"])("redirects %s ahead of assistant intent", async key => {
     await expect(OpeningTodayPage({ searchParams: Promise.resolve({ [key]: "task /1", conversation: "old" }) })).rejects.toThrow(
-      "REDIRECT:/opening/settings/planning?task=task%20%2F1",
+      "REDIRECT:/opening/settings/learning?planning=1&task=task%20%2F1",
     );
-    expect(mocks.redirect).toHaveBeenCalledExactlyOnceWith("/opening/settings/planning?task=task%20%2F1");
+    expect(mocks.redirect).toHaveBeenCalledExactlyOnceWith("/opening/settings/learning?planning=1&task=task%20%2F1");
   });
 
-  it.each([{}, { ai: "1" }, { unrelated: "value" }])(
+  it.each([{}, { unrelated: "value" }])(
     "mounts TodayDashboard with the learner's real custom courses instead of hardcoded Math/408 studio: %j",
     async query => {
       const result = await OpeningTodayPage({ searchParams: Promise.resolve(query) });
       expect(result.type).toBe(TodayDashboard);
       const html = renderToStaticMarkup(result);
       expect(html).toContain("操作系统原理与实践");
-      expect(html).toContain("专项闭卷排错演武台");
+      expect(html).toContain('href="/opening/practice"');
+      expect(html).toContain('href="/opening/practice?discipline=math"');
+      expect(html).toContain('href="/opening/practice?discipline=cs408"');
+      expect(html).not.toContain("专项闭卷排错演武台");
       expect(html).not.toContain('data-testid="course-scope-switcher"');
       expect(mocks.redirect).not.toHaveBeenCalled();
     },
   );
 
   it.each([
-    [{ mode: "math1" }, "/opening/practice"],
-    [{ mode: "sprint" }, "/opening/practice"],
+    [{ ai: "1" }, "/opening/agent?ai=1"],
+    [{ mode: "math1", lang: "en", sync: "course-22" }, "/opening/practice?lang=en&sync=course-22"],
+    [{ mode: "math1" }, "/opening/practice?discipline=math"],
+    [{ mode: "sprint" }, "/opening/practice?discipline=math"],
     [{ mode: "cs408" }, "/opening/practice?discipline=cs408"],
   ])("redirects legacy sprint deep-link %j cleanly to %s", async (query, expected) => {
     await expect(OpeningTodayPage({ searchParams: Promise.resolve(query) })).rejects.toThrow(`REDIRECT:${expected}`);

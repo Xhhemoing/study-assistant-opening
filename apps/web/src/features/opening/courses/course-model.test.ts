@@ -8,6 +8,6 @@ describe("course model", () => {
   });
 
   it("builds an encoded detail route", () => {
-    expect(coursePath("course/1")).toBe("/learn/courses/course%2F1");
+    expect(coursePath("course/1")).toBe("/opening/courses/course%2F1");
   });
 });

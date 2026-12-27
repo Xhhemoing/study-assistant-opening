@@ -1,16 +1,16 @@
 "use client";
 
 import { useEffect, useState, type ReactNode } from "react";
-import { useSearchParams } from "next/navigation";
-import { Camera, ChevronDown, GraduationCap, Lock, Moon, MoreHorizontal, PanelRightClose, PanelRightOpen, Sparkles, Sun } from "lucide-react";
+import { Camera, ChevronDown, GraduationCap, Lock, Moon, MoreHorizontal, PanelRightClose, PanelRightOpen, Sun } from "lucide-react";
+import { buildAuthLocaleHref } from "../../../auth/auth-copy";
+import { openingAliasHref } from "../../shell/legacy-routes";
 import { useOpeningLocale } from "../../opening-copy";
-import { publicTryMainMenuItems, type PublicTryMenuTabId } from "../../public-try/public-top-bar";
-import { useOpeningAccount } from "../../shell/opening-account-context";
+import { PublicTopBar } from "../../public-try/public-top-bar";
 import { useWorkspaceLayout } from "../../shell/workspace-layout-context";
 import { TransitionLink as Link } from "../../v3/motion/view-transition";
 import type { KnowledgeAtomNode } from "../knowledge-atom-graph";
 import type { StudioC408ProgramId } from "../studio-c408-programs";
-import { COURSE_CATALOG, courseTitleForScope, type CourseScope } from "../studio-course-scope";
+import { catalogSubject, courseForSubject, COURSE_CATALOG, courseTitleForScope, type CourseScope } from "../studio-course-scope";
 import type { WorkbenchEntryMode, WorkbenchSubject } from "../workbench-contract";
 import { AmbientDirectorBar } from "./ambient-director-bar";
 import { OpticalVernierZoomBar } from "./optical-vernier-zoom";
@@ -51,7 +51,6 @@ export type UnifiedStudioShellProps = {
   sprintHeader?: SprintTopbarBinding;
   onToggleSprint?: () => void;
   embedded?: boolean;
-  activeTryTab?: PublicTryMenuTabId;
   tryLocale?: "zh" | "en";
   companionSlot?: ReactNode;
   children: ReactNode;
@@ -65,7 +64,6 @@ function shortCourseLabel(scope: CourseScope): string {
 
 /**
  * V20 Single Frameless Unified Optical Studio Shell:
- * - Zero ghost `data-ui="v3" data-skin="frost"` attributes!
  * - Single 44px topbar on BOTH 1440px desktop & 390px mobile (deleted the 34px mobile second topbar!).
  * - 390px mobile keeps focal title, ●/○ mastery tally, closed-book toggle & theme visible with >=40-44px hit targets
  *   and moves Camera to the bottom thumb dock (eliminating accidental 10 PM light-mode blinding mis-taps!).
@@ -106,7 +104,6 @@ export function UnifiedStudioShell({
   sprintHeader,
   onToggleSprint,
   embedded = false,
-  activeTryTab,
   tryLocale,
   companionSlot,
   children,
@@ -114,43 +111,17 @@ export function UnifiedStudioShell({
   const [scopeOpen, setScopeOpen] = useState(false);
   const [legendOpen, setLegendOpen] = useState(false);
   const [sprintToolsOpen, setSprintToolsOpen] = useState(false);
-  const account = useOpeningAccount();
   const { setFocusMode } = useWorkspaceLayout();
-  const searchParams = useSearchParams();
-  const [detectedTryTab, setDetectedTryTab] = useState<PublicTryMenuTabId | undefined>(activeTryTab);
-  const [detectedUrlLang, setDetectedUrlLang] = useState<"zh" | "en" | undefined>(undefined);
-  const { locale, copy } = useOpeningLocale();
+  const { locale } = useOpeningLocale();
   const isClosed = shutter.mode === "CLOSED_BOOK";
-  const urlTabRaw = searchParams?.get("tab") ?? null;
-  const parsedUrlTab: PublicTryMenuTabId | undefined =
-    urlTabRaw === "today" || urlTabRaw === "explore" || urlTabRaw === "review" || urlTabRaw === "library" || urlTabRaw === "agent"
-      ? urlTabRaw
-      : urlTabRaw === "mindmap"
-        ? "explore"
-        : undefined;
-  const resolvedTryTab = parsedUrlTab ?? activeTryTab ?? detectedTryTab;
-  const urlLangRaw = searchParams?.get("lang") ?? null;
-  const effectiveTryLocale: "zh" | "en" =
-    urlLangRaw === "en"
-      ? "en"
-      : urlLangRaw === "zh"
-        ? "zh"
-        : detectedUrlLang ?? (tryLocale === "en" || locale === "en" ? "en" : "zh");
-
-  useEffect(() => {
-    if (entryMode !== "try" || searchParams !== null || typeof window === "undefined") return;
-    const params = new URLSearchParams(window.location.search);
-    const raw = params.get("tab");
-    if (raw === "today" || raw === "explore" || raw === "review" || raw === "library" || raw === "agent") {
-      setDetectedTryTab(raw);
-    } else if (raw === "mindmap") {
-      setDetectedTryTab("explore");
-    } else if (!activeTryTab) {
-      setDetectedTryTab(undefined);
-    }
-    const lang = params.get("lang");
-    setDetectedUrlLang(lang === "en" ? "en" : lang === "zh" ? "zh" : undefined);
-  }, [entryMode, activeTryTab, searchParams]);
+  const effectiveTryLocale = tryLocale ?? locale;
+  const discipline = isClosed ? courseForSubject(shutter.subject) : courseScope;
+  const practiceReturn = openingAliasHref("/opening/practice", {
+    discipline: discipline === "cs408" ? "cs408" : !isClosed && sprintMode ? "math" : undefined,
+    view: isClosed ? "closed-book" : sprintMode ? undefined : "studio",
+    problem: isClosed && catalogSubject(shutter.problemId) === shutter.subject ? shutter.problemId : undefined,
+    lang: effectiveTryLocale === "en" ? "en" : undefined,
+  });
 
   useEffect(() => {
     if (!embedded) return;
@@ -187,7 +158,9 @@ export function UnifiedStudioShell({
       data-stage-rev={stageRev}
       className={`v19-paper flex flex-col overflow-x-clip ${embedded ? "min-h-full flex-1" : "min-h-[100dvh]"}`}
     >
-      {/* 1. Single Permanent 44px Top Celestial Coordinate & Leica Vernier Bar */}
+      {!embedded && entryMode === "try" && !isClosed ? (
+        <PublicTopBar entry={authEntry ?? "/login"} locale={effectiveTryLocale} returnTo={practiceReturn} />
+      ) : null}
       <header
         aria-label={embedded ? "演武台工具栏" : "学习导航"}
         data-testid="celestial-zoom-bar"
@@ -417,7 +390,12 @@ export function UnifiedStudioShell({
                               {sprintHeader.progressLabel}
                             </p>
                           ) : null}
-                          {sprintHeader.extraActions.map(action => (
+                          {sprintHeader.extraActions.map(action => "href" in action ? (
+                            <Link key={action.id} href={action.href} role="menuitem" data-testid={`sprint-tool-${action.id}`}
+                              className="flex min-h-11 items-center rounded-md px-2.5 text-cap text-text hover:bg-studio-well">
+                              {action.label}
+                            </Link>
+                          ) : (
                             <button
                               key={action.id}
                               type="button"
@@ -573,7 +551,7 @@ export function UnifiedStudioShell({
               <Camera size={15} aria-hidden="true" />
             </button>
 
-            {!embedded ? (
+            {!embedded && isClosed ? (
               <button
                 type="button"
                 data-testid="theme-toggle-btn"
@@ -585,82 +563,20 @@ export function UnifiedStudioShell({
               </button>
             ) : null}
 
-            {!embedded && account ? (
-              <>
-                <Link
-                  href="/opening/agent"
-                  data-testid="topbar-agent-link"
-                  title={locale === "en" ? "Switch to the standalone assistant & materials page" : "切换到独立的整理与答疑助手页"}
-                  className="hidden min-h-8 items-center gap-1 rounded-pill px-2.5 text-cap font-medium text-text-2 transition-colors hover:bg-studio-well hover:text-studio-pine focus-visible:outline-2 focus-visible:outline-focus-ring md:inline-flex"
-                >
-                  <Sparkles size={13} aria-hidden="true" />
-                  <span>{locale === "en" ? "Assistant" : "助手"}</span>
-                </Link>
-                <button
-                  type="button"
-                  data-testid="studio-account-menu-btn"
-                  aria-label={copy.accountMenu.more}
-                  aria-haspopup="dialog"
-                  onClick={account.openAccountMenu}
-                  className="inline-flex min-h-11 items-center gap-1 rounded-pill px-2 text-cap font-medium text-text-2 hover:bg-studio-well hover:text-text focus-visible:outline-2 focus-visible:outline-focus-ring md:min-h-8"
-                >
-                  {account.userLabel ? (
-                    <span className="hidden max-w-[96px] truncate xl:inline">{account.userLabel}</span>
-                  ) : null}
-                  <MoreHorizontal size={16} aria-hidden="true" />
-                </button>
-              </>
-            ) : !embedded && entryMode === "try" && authEntry ? (
+            {!embedded && isClosed && entryMode === "try" && authEntry ? (
               <div className="flex shrink-0 items-center gap-1">
                 <Link
-                  href="/try"
-                  className="hidden min-h-8 shrink-0 whitespace-nowrap items-center rounded-pill px-2.5 text-cap font-medium text-text-2 hover:bg-studio-well hover:text-text md:inline-flex"
-                >
-                  3 题秒测
-                </Link>
-                <Link
-                  href={authEntry}
+                  href={buildAuthLocaleHref(authEntry, { locale: effectiveTryLocale, returnTo: practiceReturn })}
                   data-testid="try-studio-auth-link"
                   className="inline-flex min-h-11 shrink-0 whitespace-nowrap items-center rounded-pill bg-ink px-3 text-cap font-medium text-on-ink hover:opacity-90 md:min-h-8"
                 >
-                  <span className="sm:hidden">登录</span>
-                  <span className="hidden sm:inline">登录保存</span>
+                  {authEntry === "/register" ? (effectiveTryLocale === "en" ? "Register" : "注册") : (effectiveTryLocale === "en" ? "Sign in" : "登录")}
                 </Link>
               </div>
             ) : null}
           </div>
         </div>
       </header>
-
-      {/* Persistent 5-item Main Menu on unauthenticated /try?studio=1 */}
-      {!embedded && entryMode === "try" && !isClosed ? (
-        <nav
-          aria-label={effectiveTryLocale === "en" ? "Public study main menu" : "公开学习主导航"}
-          data-testid="try-studio-main-menu"
-          className="v19-bar-top sticky top-[44px] z-[19] border-t border-line-hair"
-        >
-          <div className="mx-auto grid max-w-[1260px] grid-cols-5 items-center gap-1 px-2 md:flex md:h-9 md:justify-start md:px-6">
-            {publicTryMainMenuItems(effectiveTryLocale).map(item => {
-              const active = resolvedTryTab === item.id;
-              return (
-                <Link
-                  key={item.id}
-                  href={item.href}
-                  data-testid={`try-menu-${item.id}`}
-                  aria-current={active ? "page" : undefined}
-                  className={`inline-flex min-h-11 items-center justify-center whitespace-nowrap rounded-pill px-2 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-focus-ring md:min-h-7 md:px-2.5 md:text-cap ${
-                    active
-                      ? "bg-studio-pine-soft font-semibold text-studio-pine"
-                      : "font-medium text-text-2 hover:bg-studio-well hover:text-text"
-                  }`}
-                >
-                  <span className="truncate">{item.label}</span>
-                </Link>
-              );
-            })}
-          </div>
-        </nav>
-      ) : null}
 
       {/* Optional Calm SingleSystemStrip (Offline / 503 Recovery) */}
       {systemStrip}

@@ -46,10 +46,10 @@ export function RecentConversations({ recent, compact = false, unavailable = fal
 }) {
   return <section aria-label="最近对话" className="overflow-hidden rounded-card border border-line bg-surface shadow-card">
     {!compact && recent.length > 0 ? <ul className="divide-y divide-line border-b border-line">{recent.slice(0, 8).map(thread => <li key={thread.id}>
-      <ShellNavLink href={`/opening/assistant?conversation=${encodeURIComponent(thread.id)}`} onClick={onNavigate} className="block min-h-11 truncate px-3.5 py-2.5 text-[13px] text-text-2 transition-colors hover:bg-surface-2/75 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus-ring">{thread.title}</ShellNavLink>
+      <ShellNavLink href={`/opening/agent?conversation=${encodeURIComponent(thread.id)}`} onClick={onNavigate} className="block min-h-11 truncate px-3.5 py-2.5 text-[13px] text-text-2 transition-colors hover:bg-surface-2/75 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus-ring">{thread.title}</ShellNavLink>
     </li>)}</ul> : null}
     {!compact && unavailable ? <p className="border-b border-line px-3.5 py-2.5 text-xs text-text-3">最近对话暂时无法读取</p> : null}
-    <ShellNavLink href="/opening/assistant" onClick={onNavigate} aria-label="全部对话" className={`flex min-h-11 text-text-2 transition-colors hover:bg-surface-2/75 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus-ring ${compact ? "flex-col items-center justify-center gap-1 px-2 py-2 text-xs" : "items-center gap-2.5 px-3.5 py-2.5 text-sm font-medium text-text"}`}>
+    <ShellNavLink href="/opening/agent" onClick={onNavigate} aria-label="全部对话" className={`flex min-h-11 text-text-2 transition-colors hover:bg-surface-2/75 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-focus-ring ${compact ? "flex-col items-center justify-center gap-1 px-2 py-2 text-xs" : "items-center gap-2.5 px-3.5 py-2.5 text-sm font-medium text-text"}`}>
       <MessageSquare size={16} aria-hidden="true" className="text-text-2" /><span>{compact ? "对话" : "全部对话"}</span>
     </ShellNavLink>
   </section>;

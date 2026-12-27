@@ -117,6 +117,7 @@ export type PitfallPosterSvgOptions = {
 };
 
 export type WechatPosterCanvasInput = {
+  locale?: "zh" | "en";
   brandTitle: string;
   subjectLabel: string;
   headline: string;
@@ -148,13 +149,14 @@ export function buildWechatPosterPngDataUrl(input: WechatPosterCanvasInput): str
   ctx.fillRect(36, 36, 678, 8);
 
   if (typeof ctx.fillText === "function") {
+    const isEn = input.locale === "en";
     ctx.fillStyle = "#181A19";
     ctx.font = "bold 24px sans-serif";
-    ctx.fillText(stripXmlIllegalChars(input.brandTitle).slice(0, 26), 72, 96);
+    ctx.fillText(stripXmlIllegalChars(input.brandTitle), 72, 96, 606);
 
     ctx.fillStyle = "#5B605D";
     ctx.font = "600 18px sans-serif";
-    ctx.fillText(stripXmlIllegalChars(`${input.subjectLabel} · ${input.scoreBadge}`).slice(0, 38), 72, 134);
+    ctx.fillText(stripXmlIllegalChars(`${input.subjectLabel} · ${input.scoreBadge}`), 72, 134, 606);
 
     ctx.fillStyle = "#181A19";
     ctx.font = "bold 32px serif";
@@ -166,35 +168,40 @@ export function buildWechatPosterPngDataUrl(input: WechatPosterCanvasInput): str
     ctx.fillRect(72, 272, 606, 250);
     ctx.fillStyle = "#9A3412";
     ctx.font = "bold 18px sans-serif";
-    ctx.fillText("本次揪出的高频掉坑点", 96, 310);
+    ctx.fillText(isEn ? "What to review" : "这次练习的结果", 96, 310);
     ctx.fillStyle = "#181A19";
-    ctx.font = "20px sans-serif";
-    input.trapLines.slice(0, 4).forEach((ln, idx) => {
-      ctx.fillText(stripXmlIllegalChars(ln).slice(0, 28), 96, 352 + idx * 40);
+    ctx.font = "18px sans-serif";
+    const trapRows = input.trapLines.length > 3 ? 1 : 2;
+    input.trapLines.slice(0, 4).forEach((line, idx) => {
+      wrapPosterLines(line, 60, trapRows).forEach((text, row) => {
+        ctx.fillText(text, 96, 348 + idx * (trapRows === 1 ? 40 : 56) + row * 23, 558);
+      });
     });
 
     ctx.fillStyle = "#E6F2EB";
     ctx.fillRect(72, 548, 606, 210);
     ctx.fillStyle = "#2D6A4F";
     ctx.font = "bold 18px sans-serif";
-    ctx.fillText("考场保命口诀", 96, 586);
+    ctx.fillText(isEn ? "What to check next time" : "下次做题先检查", 96, 586);
     ctx.fillStyle = "#181A19";
-    ctx.font = "600 20px sans-serif";
-    input.ruleLines.slice(0, 3).forEach((ln, idx) => {
-      ctx.fillText(stripXmlIllegalChars(ln).slice(0, 28), 96, 628 + idx * 40);
+    ctx.font = "600 17px sans-serif";
+    input.ruleLines.slice(0, 3).forEach((line, idx) => {
+      wrapPosterLines(line, 64, 2).forEach((text, row) => {
+        ctx.fillText(text, 96, 615 + idx * 49 + row * 21, 558);
+      });
     });
 
     ctx.fillStyle = "#181A19";
     ctx.font = "bold 21px sans-serif";
-    ctx.fillText(stripXmlIllegalChars(input.footerCta).slice(0, 32), 72, 830);
+    ctx.fillText(stripXmlIllegalChars(input.footerCta), 72, 830, 606);
     if (input.wechatBadge) {
       ctx.fillStyle = "#2D6A4F";
       ctx.font = "bold 20px sans-serif";
-      ctx.fillText(stripXmlIllegalChars(input.wechatBadge).slice(0, 34), 72, 872);
+      ctx.fillText(stripXmlIllegalChars(input.wechatBadge), 72, 872, 606);
     }
     ctx.fillStyle = "#5B605D";
     ctx.font = "15px sans-serif";
-    ctx.fillText("匿名学习排雷战报 · 不含个人姓名与手机号 · 长按图片保存或转发", 72, 922);
+    ctx.fillText(isEn ? "Anonymous summary · Press and hold to save or share" : "匿名练习记录 · 长按图片保存或转发", 72, 922, 606);
   }
 
   try {

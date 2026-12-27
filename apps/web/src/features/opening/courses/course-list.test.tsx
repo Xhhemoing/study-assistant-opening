@@ -6,6 +6,7 @@ import { DEFAULT_OPENING_ADAPTIVE_PREFS, type CourseGoal } from "@aistudy/contra
 import type { CourseSummary } from "./course-model";
 vi.mock("../v3/motion/view-transition", () => ({ TransitionLink: ({ href, children, className }: { href: string; children: ReactNode; className?: string }) => <a href={href} className={className}>{children}</a> }));
 import { CourseList } from "./course-list";
+import { legacyOpeningRedirectPath } from "../../../middleware";
 import { resetOpeningLocale, setOpeningLocale } from "../opening-copy";
 
 const id = "11111111-1111-4111-8111-111111111111";
@@ -24,7 +25,7 @@ beforeEach(() => {
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); resetOpeningLocale(); vi.unstubAllGlobals(); });
-const render = async (opening = true) => { await act(async () => root.render(<CourseList opening={opening} />)); };
+const render = async () => { await act(async () => root.render(<CourseList />)); };
 const button = (text: string) => [...host.querySelectorAll<HTMLButtonElement>("button")].find(item => item.textContent === text)!;
 const sprint = () => host.querySelector<HTMLAnchorElement>('a[href^="/opening/sprint?"]');
 const prefReads = () => vi.mocked(fetch).mock.calls.filter(call => call[0] === "/api/opening/adaptive-planning");
@@ -53,33 +54,35 @@ it("clears an unmatched search and restores courses in the current category", as
 
 it("keeps the first-course action and zero-upload starter shortcuts for an empty Opening workspace", async () => {
   courses = [];
-  await render(true);
+  await render();
   expect(host.textContent).toContain("创建第一门课程");
   expect(host.textContent).not.toContain("清空搜索");
   expect(host.querySelector('a[href="/opening/courses/cartridges/stack-408"]')?.textContent).toBe("408 交互工作台");
   expect(
     Array.from(host.querySelectorAll<HTMLAnchorElement>('a[href="/opening/practice"]')).some(
-      link => link.textContent === "闭卷排错演武台",
+      link => link.textContent === "用自己的题练习",
     ),
   ).toBe(true);
-  expect(host.querySelector('a[href="/try"]')?.textContent).toBe("90 秒盲测体验");
+  expect(host.querySelector('a[href^="/try"]')).toBeNull();
+  expect(host.querySelector('a[href="/opening/practice?view=warmup"]')?.textContent).toBe("三题热身");
 
   await act(async () => { setOpeningLocale("en"); });
   expect(host.querySelector('a[href="/opening/courses/cartridges/stack-408"]')?.textContent).toBe("408 Interactive Lab");
   expect(
     Array.from(host.querySelectorAll<HTMLAnchorElement>('a[href="/opening/practice"]')).some(
-      link => link.textContent === "Closed-Book Verification Lab",
+      link => link.textContent === "Practice with my questions",
     ),
   ).toBe(true);
-  expect(host.querySelector('a[href="/try?lang=en"]')?.textContent).toBe("90s Blind-Spot Check");
+  expect(host.querySelector('a[href="/opening/practice?view=warmup&lang=en"]')?.textContent).toBe("Three-question warmup");
 });
 
-it("does not render Opening starter shortcuts in legacy non-opening empty state", async () => {
+it("opens the same new course action from an old empty library of courses", async () => {
   courses = [];
-  await render(false);
-  expect(host.querySelector('a[href="/learn/courses/new"]')).not.toBeNull();
-  expect(host.querySelector('a[href="/opening/courses/cartridges/stack-408"]')).toBeNull();
-  expect(host.querySelector('a[href="/try"]')).toBeNull();
+  await render();
+  const target = legacyOpeningRedirectPath("/learn/courses/new");
+  expect(target).toBe("/opening/courses/new");
+  expect(host.querySelectorAll(`a[href="${target}"]`)).toHaveLength(2);
+  expect(host.querySelector('a[href^="/learn/"]')).toBeNull();
 });
 
 it("offers a directly visible canonical sprint link in both layouts", async () => {
@@ -116,19 +119,22 @@ it.each(["pending", "invalid", "failure", "malformed"])("keeps sprint reachable 
   expect(host.textContent).toContain("进行中数学");
 });
 
-it("does not show Opening sprint actions on the legacy course route", async () => {
-  await render(false);
+it("uses the same course and sprint destination as an old bookmark, without a preference lookup", async () => {
+  await render();
   expect(prefReads()).toHaveLength(0);
-  expect(sprint()).toBeNull();
-  expect(host.querySelector('a[href="/learn/courses/' + id + '"]')).not.toBeNull();
+  expect(sprint()?.getAttribute("href")).toBe(`/opening/sprint?courseId=${id}`);
+  const target = legacyOpeningRedirectPath(`/learn/courses/${id}`);
+  expect(target).toBe(`/opening/courses/${id}`);
+  expect(host.querySelector(`a[href="${target}"]`)).not.toBeNull();
+  expect(host.querySelector('a[href^="/learn/"]')).toBeNull();
 });
 
-it("removes sprint actions when leaving Opening and restores them when returning", async () => {
+it("removes sprint actions for archived courses and restores them when returning", async () => {
   await render();
   expect(sprint()).not.toBeNull();
-  await render(false);
+  await act(async () => button("已归档").click());
   expect(sprint()).toBeNull();
-  await render();
+  await act(async () => button("进行中").click());
   expect(sprint()?.getAttribute("href")).toBe(`/opening/sprint?courseId=${id}`);
 });
 

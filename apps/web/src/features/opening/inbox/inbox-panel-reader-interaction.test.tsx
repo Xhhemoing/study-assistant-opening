@@ -20,6 +20,9 @@ it("keeps the explicit library deep-link conversation separate from the material
   try {
     await act(async () => root.render(createElement(InboxPanel, props)));
     expect(reader.render.mock.lastCall?.[0]).toMatchObject({ record, requestedVersion: 2, page: 7, originalConversationId: conversation });
+    const chunkId = "44444444-4444-4444-8444-444444444444";
+    await act(async () => root.render(createElement(InboxPanel, { ...props, initialOpen: { ...target!, chunkId } })));
+    expect(reader.render.mock.lastCall?.[0].chunkId).toBe(chunkId);
     const nextConversation = "33333333-3333-4333-8333-333333333333";
     await act(async () => root.render(createElement(InboxPanel, { ...props, initialOpen: { ...target!, conversationId: nextConversation } })));
     expect(reader.render.mock.lastCall?.[0].originalConversationId).toBe(nextConversation);

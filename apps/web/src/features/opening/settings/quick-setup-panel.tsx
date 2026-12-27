@@ -85,7 +85,7 @@ export function QuickSetupForm({ draft, preset, busy, locked = false, advanced =
   </form>;
 }
 
-export function QuickSetupResult({ data, basePath = "/settings", advanced = false }: { data: OpeningAiSettingsResponse; basePath?: string; advanced?: boolean }) {
+export function QuickSetupResult({ data, advanced = false }: { data: OpeningAiSettingsResponse; advanced?: boolean }) {
   const routes = effectiveTaskRoutes(data, data.settings);
   const model = data.models.find(item => item.id === (data.settings.defaultModelId ?? data.defaultModelId));
   const problem = !model ? "默认模型尚未配置，请到高级设置检查。"
@@ -100,12 +100,12 @@ export function QuickSetupResult({ data, basePath = "/settings", advanced = fals
       <p className="text-sm text-text">默认模型：{model ? `${model.label}（${model.modelName}）` : "尚未配置"}</p>
       <p className={`text-xs leading-6 ${problem ? "text-warn" : "text-text-2"}`}>{problem ?? "配置已就绪，可在高级设置测试连接。"}</p>
     </>}
-    <Link className={ui.quiet} href={`${basePath}/advanced`}>{advanced ? "查看模型路由与连通性测试" : "打开高级设置"}</Link>
+    <Link className={ui.quiet} href="/opening/settings/ai">{advanced ? "查看模型路由与连通性测试" : "打开高级设置"}</Link>
   </div>;
 }
 
-export function QuickSetupPanel({ onConfigured, basePath = "/settings", advanced = false, mutationBlocked = false, acquireMutation, onMutationSettled }: {
-  onConfigured?: (data: OpeningAiSettingsResponse) => void; basePath?: string; advanced?: boolean;
+export function QuickSetupPanel({ onConfigured, advanced = false, mutationBlocked = false, acquireMutation, onMutationSettled }: {
+  onConfigured?: (data: OpeningAiSettingsResponse) => void; advanced?: boolean;
   mutationBlocked?: boolean; acquireMutation?: (confirming: boolean) => boolean;
   onMutationSettled?: (outcome: "success" | "rejected" | "unknown") => void;
 }) {
@@ -156,7 +156,7 @@ export function QuickSetupPanel({ onConfigured, basePath = "/settings", advanced
       <QuickSetupForm draft={draft} preset={preset} busy={busy || mutationBlocked} locked={submission.uncertain} advanced={advanced} onChange={value => { setDraft(value); setError(""); }} onPreset={value => { setPreset(value); setDraft(current => applyQuickSetupPreset(current, value)); setError(""); }} onSubmit={() => void submit()} />
       {mutationBlocked ? <p className="text-xs leading-6 text-warn" role="status">模型设置正在保存或结果尚未确认，暂不能一键配置。</p> : null}
       {error ? <p className="text-sm leading-6 text-danger" role="alert">{error}</p> : null}
-      {result ? <QuickSetupResult data={result} basePath={basePath} advanced={advanced} /> : null}
+      {result ? <QuickSetupResult data={result} advanced={advanced} /> : null}
     </div>
   </section>;
 }

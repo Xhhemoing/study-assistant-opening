@@ -29,7 +29,7 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 async function render(data: OpeningAiSettingsResponse & { dailyUsage?: { localDate: string; timeZone: string; spentCents: number; reservedCents: number } | null }) {
   vi.stubGlobal("fetch", vi.fn(async () => Response.json(data)));
-  await act(async () => root.render(<AiSettingsPanel basePath="/opening/settings" />));
+  await act(async () => root.render(<AiSettingsPanel />));
 }
 function overview() { return host.querySelector('[aria-label="当前模型与用量"]')!; }
 async function changeBudget(value: string) {

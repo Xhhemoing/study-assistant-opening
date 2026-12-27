@@ -3,6 +3,12 @@ import {
   requestWorkbenchFormulaPeek,
   requestWorkbenchHint,
 } from "../../../../../../features/opening/practice/lf1-verifier-service";
+import { markProblemExposedForLearner } from "../../../../../../features/opening/practice/studio-attempt-scope";
+import {
+  buildWorkbenchLearnerHeaders,
+  resolveWorkbenchLearnerIdentity,
+} from "../../../../../../features/opening/practice/workbench-ledger-service";
+import { verifyWorkbenchState } from "../../../../../../features/opening/practice/workbench-session-token";
 
 const headers = { "Cache-Control": "no-store" };
 
@@ -10,6 +16,7 @@ const hintSchema = z
   .object({
     action: z.enum(["hint", "formula_peek"]).optional(),
     sessionToken: z.string().min(16).max(16_384),
+    learnerKey: z.string().max(64).optional(),
     voluntaryNoIdea: z.boolean().optional(),
     confirmFullSolution: z.boolean().optional(),
   })
@@ -19,12 +26,18 @@ export async function POST(request: Request): Promise<Response> {
   try {
     const raw = (await request.json()) as unknown;
     const parsed = hintSchema.parse(raw);
-    if (parsed.action === "formula_peek") {
-      const peekResult = requestWorkbenchFormulaPeek({ sessionToken: parsed.sessionToken });
-      return Response.json(peekResult, { status: 200, headers });
+    const result = parsed.action === "formula_peek"
+      ? requestWorkbenchFormulaPeek({ sessionToken: parsed.sessionToken })
+      : requestWorkbenchHint(parsed);
+    const { learnerKey, shouldSetCookie } = resolveWorkbenchLearnerIdentity(request, parsed.learnerKey);
+    // Only a released hint or formula counts. A blocked request reveals no new information.
+    if ("card" in result || (!result.blockedReason && result.hintState.unlockedLevel > 0)) {
+      markProblemExposedForLearner(learnerKey, verifyWorkbenchState(result.sessionToken).problemId);
     }
-    const result = requestWorkbenchHint(parsed);
-    return Response.json(result, { status: 200, headers });
+    return Response.json(result, {
+      status: 200,
+      headers: buildWorkbenchLearnerHeaders(learnerKey, shouldSetCookie),
+    });
   } catch (err) {
     const isTokenErr = err instanceof Error && err.message === "INVALID_WORKBENCH_TOKEN";
     return Response.json(

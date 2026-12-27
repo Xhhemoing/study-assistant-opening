@@ -91,11 +91,13 @@ function mediaAnchorStatus(phase: MediaAnchorPlaybackPhase, bounded: boolean) {
   }
 }
 
-function SourceReaderContent({ record, latestRecord = record, requestedVersion, page, startMs, endMs, keyframeChunkId, slideLabel, autoPlayAnchor = false, returnPoint, onClose, onRetry, courseId, originalConversationId, questionProtected = false }: {
+function SourceReaderContent({ record, latestRecord = record, requestedVersion, page, chunkId, paragraph, startMs, endMs, keyframeChunkId, slideLabel, autoPlayAnchor = false, returnPoint, onClose, onRetry, courseId, originalConversationId, questionProtected = false }: {
   record: SourceRecord;
   latestRecord?: SourceRecord;
   requestedVersion: number;
   page?: number;
+  chunkId?: string;
+  paragraph?: number;
   startMs?: number;
   endMs?: number;
   keyframeChunkId?: string;
@@ -108,7 +110,7 @@ function SourceReaderContent({ record, latestRecord = record, requestedVersion, 
   originalConversationId?: string;
   questionProtected?: boolean;
 }) {
-  const [readingPage] = useState(() => sourceReaderInitialPage(record.id, requestedVersion, page));
+  const [readingPage] = useState(() => chunkId ? page : sourceReaderInitialPage(record.id, requestedVersion, page));
   const mediaKind = mediaKindFromMime(record.mime ?? latestRecord.mime);
   const mediaAnchor = useMemo(
     () => validateMediaAnchorRange({ startMs, endMs, keyframeChunkId }),
@@ -158,7 +160,7 @@ function SourceReaderContent({ record, latestRecord = record, requestedVersion, 
       }
     }
   }, []);
-  const preferExtractedText = sourcePreviewKind(record.mime) == null && latestRecord.parseState === "ready";
+  const preferExtractedText = Boolean(chunkId) || (sourcePreviewKind(record.mime) == null && latestRecord.parseState === "ready");
   const [tool, setTool] = useState<string | null>(originalConversationId ? "conversation" : null);
   const [questionPage, setQuestionPage] = useState(readingPage);
   const [initialQuestion, setInitialQuestion] = useState("");
@@ -299,12 +301,12 @@ function SourceReaderContent({ record, latestRecord = record, requestedVersion, 
     {mediaKind !== null && slideLabel ? <p className="text-sm text-warn">引用定位：幻灯片 {slideLabel}。此阅读器尚不能同步确认该位置，请在原件中核对。</p> : null}
     <div ref={body} className="flex min-h-0 flex-1 flex-col">
       <StudyToolsPanel fillHeight preferContentOnNarrowEntry={Boolean(originalConversationId)} activePanel={tool} onPanelChange={setTool} panels={[
-        { id: "text", label: preferExtractedText ? "原件信息" : "提取文字 / OCR 核对", content: preferExtractedText ? <SourceViewer record={record} latestRecord={latestRecord} requestedVersion={requestedVersion} download={buildSourceDownloadView(record.id, requestedVersion, latestRecord.version, readingPage)} page={readingPage} hideHeading /> : <div className="space-y-3"><SourceContent sourceId={record.id} version={requestedVersion} initialPage={readingPage} onExplain={explain} /></div> },
+        { id: "text", label: preferExtractedText ? "原件信息" : "提取文字 / OCR 核对", content: preferExtractedText ? <SourceViewer record={record} latestRecord={latestRecord} requestedVersion={requestedVersion} download={buildSourceDownloadView(record.id, requestedVersion, latestRecord.version, readingPage)} page={readingPage} hideHeading /> : <div className="space-y-3"><SourceContent sourceId={record.id} version={requestedVersion} initialPage={readingPage} chunkId={chunkId} paragraph={paragraph} onExplain={explain} /></div> },
         ...(originalConversationId ? [{ id: "conversation", label: "原对话", content: <OriginalConversationSlot conversationId={originalConversationId} className="min-h-0 min-w-0 flex-1" /> }] : []),
         { id: "context", label: originalConversationId ? "本材料提问与笔记" : "提问与笔记", content: <StudyContextTools key={`${studyConversationIdentity(context)}:${initialQuestion}`} context={context} initialQuestion={initialQuestion} questionBlockedReason={questionProtected ? "这是当前练习的参考资料。请返回原题下保存自己的答案，并从原题的提问入口继续，以保留实际获得的帮助记录。" : undefined} /> },
         { id: "learning-links", label: "学习关联", content: <AssetLearningLinks assetType="source" assetId={record.id} assetVersion={requestedVersion} origin={{ purpose: "material_read", sourceId: record.id, sourceVersion: requestedVersion, page: questionPage ?? null, ...(courseId ? { courseId } : {}) }} /> },
       ]}>
-        {preferExtractedText ? <SourceContent sourceId={record.id} version={requestedVersion} initialPage={readingPage} onExplain={explain} /> : <SourceViewer record={record} latestRecord={latestRecord} requestedVersion={requestedVersion}
+        {preferExtractedText ? <SourceContent sourceId={record.id} version={requestedVersion} initialPage={readingPage} chunkId={chunkId} paragraph={paragraph} onExplain={explain} /> : <SourceViewer record={record} latestRecord={latestRecord} requestedVersion={requestedVersion}
           download={buildSourceDownloadView(record.id, requestedVersion, latestRecord.version, readingPage)} page={readingPage} hideHeading fillHeight toolsOpen={tool !== null} onExplain={explain} />}
       </StudyToolsPanel>
       {selection ? <div className="glass sticky bottom-2 z-[70] flex shrink-0 flex-wrap items-center gap-2.5 rounded-xl border border-line px-3 py-2 text-xs text-text-2 shadow-float [@media(pointer:fine)]:[@supports(anchor-name:--reader-selection)]:fixed [@media(pointer:fine)]:[@supports(anchor-name:--reader-selection)]:[position-anchor:--reader-selection] [@media(pointer:fine)]:[@supports(anchor-name:--reader-selection)]:[position-area:block-end] [@media(pointer:fine)]:[@supports(anchor-name:--reader-selection)]:[position-try-fallbacks:flip-block,flip-inline] [@media(pointer:fine)]:[@supports(anchor-name:--reader-selection)]:bottom-auto" data-reader-selection-actions="true">
@@ -321,5 +323,5 @@ function SourceReaderContent({ record, latestRecord = record, requestedVersion, 
 
 /** A different material, revision, or explicit locator starts a new reader binding. */
 export function SourceReader(props: Parameters<typeof SourceReaderContent>[0]) {
-  return <SourceReaderContent key={`${props.record.id}:${props.requestedVersion}:${props.page ?? ""}:${props.startMs ?? ""}:${props.endMs ?? ""}:${props.originalConversationId ?? ""}`} {...props} />;
+  return <SourceReaderContent key={`${props.record.id}:${props.requestedVersion}:${props.chunkId ?? ""}:${props.paragraph ?? ""}:${props.page ?? ""}:${props.startMs ?? ""}:${props.endMs ?? ""}:${props.originalConversationId ?? ""}`} {...props} />;
 }

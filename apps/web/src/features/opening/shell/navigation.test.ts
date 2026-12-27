@@ -7,16 +7,16 @@ describe("workspace navigation", () => {
     expect(openingNavigation().map(item => [item.href, item.label, item.icon, item.group])).toEqual([
       ["/opening/today", "今日", "start", "core"],
       ["/opening/courses", "课程", "courses", "core"],
-      ["/opening/review", "复习", "review", "core"],
-      ["/opening/library", "资料库", "library", "core"],
       ["/opening/agent", "AI 助手", "assistant", "core"],
+      ["/opening/library", "资料库", "library", "core"],
+      ["/opening/review", "复习", "review", "core"],
     ]);
     expect(openingNavigation({ locale: "en" }).map(item => [item.href, item.label, item.icon, item.group])).toEqual([
       ["/opening/today", "Today", "start", "core"],
       ["/opening/courses", "Courses", "courses", "core"],
-      ["/opening/review", "Review", "review", "core"],
-      ["/opening/library", "Library", "library", "core"],
       ["/opening/agent", "Assistant", "assistant", "core"],
+      ["/opening/library", "Library", "library", "core"],
+      ["/opening/review", "Review", "review", "core"],
     ]);
   });
   it.each([
@@ -60,9 +60,9 @@ describe("workspace navigation", () => {
     expect(legacyOpeningRedirectPath("/learn/courses/123")).toBe("/opening/courses/123");
   });
   it("redirects nested mock learning entries and preserves legacy course identities", () => {
-    expect(legacyOpeningRedirectPath("/learn/review")).toBe("/opening/cards");
-    expect(legacyOpeningRedirectPath("/learn/review/abc")).toBe("/opening/cards");
-    expect(legacyOpeningRedirectPath("/learn/practice/123")).toBe("/opening/today");
+    expect(legacyOpeningRedirectPath("/learn/review")).toBe("/opening/review");
+    expect(legacyOpeningRedirectPath("/learn/review/abc")).toBe("/opening/review");
+    expect(legacyOpeningRedirectPath("/learn/practice/123")).toBe("/opening/practice");
     expect(legacyOpeningRedirectPath("/learn/goals/new")).toBe("/opening/today");
     expect(legacyOpeningRedirectPath("/learn/exams")).toBe("/opening/today");
     expect(legacyOpeningRedirectPath("/learn/marketplace")).toBe("/opening/today");

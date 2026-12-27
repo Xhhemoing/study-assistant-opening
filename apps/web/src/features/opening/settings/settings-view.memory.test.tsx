@@ -28,11 +28,14 @@ afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi
 const button = (label: string) => Array.from(host.querySelectorAll("button")).find(row => row.textContent === label);
 
 it("manages confirmed memory in AI settings, preserving delete consent and the single inbox confirmation entry", async () => {
-  await act(async () => root.render(<SettingsView basePath="/opening/settings" section="ai" />));
+  await act(async () => root.render(<SettingsView section="ai" />));
   expect(host.querySelector("#memory")?.textContent).toContain(memory.text);
   expect(host.querySelector("#memory")?.textContent).toContain("来源消息：1 条");
   expect(host.querySelector("#memory")?.textContent).not.toContain(id);
-  expect(host.querySelector('a[href="/opening/suggestions"]')).not.toBeNull();
+  const inbox = host.querySelectorAll('#memory a[href="/opening/agent?panel=suggestions"]');
+  expect(inbox).toHaveLength(1);
+  expect(inbox[0]?.textContent).toContain("确认记忆");
+  expect(host.querySelector('a[href="/opening/suggestions"]')).toBeNull();
   expect(api.listCandidates).not.toHaveBeenCalled();
   expect(api.decideMemoryCandidate).not.toHaveBeenCalled();
   const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false);
@@ -45,11 +48,11 @@ it("manages confirmed memory in AI settings, preserving delete consent and the s
 
 it("keeps its API identity across settings renders and offers retry after a failed memory read", async () => {
   api.listMemory.mockRejectedValueOnce(new Error("读取失败"));
-  await act(async () => root.render(<SettingsView basePath="/opening/settings" section="ai" />));
+  await act(async () => root.render(<SettingsView section="ai" />));
   expect(host.querySelector("#memory")?.textContent).toContain("读取失败");
   await act(async () => button("重新读取记忆")!.click());
   expect(host.querySelector("#memory")?.textContent).toContain(memory.text);
   expect(api.listMemory).toHaveBeenCalledTimes(2);
-  await act(async () => root.render(<SettingsView basePath="/opening/settings" section="ai" planning={<p>changed</p>} />));
+  await act(async () => root.render(<SettingsView section="ai" planning={<p>changed</p>} />));
   expect(api.listMemory).toHaveBeenCalledTimes(2);
 });

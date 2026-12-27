@@ -16,6 +16,17 @@ it("explains the specific error as fallible learning data without exposing inter
 
 const oldContext = { courseId: "00000000-0000-4000-8000-000000000001", title: "数学", asOf: "2026-10-21T00:00:00Z", privacyEpoch: 1,
   goal: { description: "基础题", targetDate: null, weeklyMinutes: null }, weaknesses: [], recentMistakes: [], observationIds: [], sourceRefs: [] };
+it("does not send the last coordinate finding to the tutor for a fresh or unaided question", () => {
+  const context = tutorLearnerContextSchema.parse({ ...oldContext, recentPractice: [{
+    skillLabel: "平面上的最近点", latest: "independent_incorrect", priorErrors: 0, delayedCheck: false,
+    coordinateReview: { hasWork: true, finding: "坐标等于点积乘方向向量" },
+  }] });
+  expect(tutorLearnerContextInstruction(context, "上次错在哪里？")).toContain("坐标等于点积乘方向向量");
+  for (const text of ["上次答对了吗", "不要提示我哪里错了", "再出一道新题，之后看错因"]) {
+    expect(tutorLearnerContextInstruction(context, text)).not.toContain("坐标等于点积乘方向向量");
+  }
+});
+
 it("parses persisted legacy context and validates the optional versioned profile", () => {
   expect(tutorLearnerContextSchema.parse(oldContext).goalPreferenceProfile).toBeUndefined();
   const profile = { version: 1, goal: { source: "unknown", reason: "missing" }, learningPreferences: {

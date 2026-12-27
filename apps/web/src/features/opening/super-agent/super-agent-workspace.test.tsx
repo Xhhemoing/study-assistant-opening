@@ -2,19 +2,17 @@
 import { act, createElement, useEffect, useState, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { CLOSED_CAPABILITIES } from "@aistudy/config/public";
 import {
   studyContextAnchorSchema,
   tutorModeSchema,
   type AgentRunSnapshot,
   type AssistantProposalRecord,
   type SourceRecord,
-  type TeachingActivity,
 } from "@aistudy/contracts";
-import { OpeningCapabilitiesContext } from "../capabilities/capabilities-provider";
+import { consumeAgentIntake } from "../assistant/agent-intake";
+import { TodayDashboard, TodayAskBar } from "../planning/today-dashboard";
 import { normalizeLayoutPref, type LayoutPref } from "../v3/shell/use-layout-pref";
-import { ASSISTANT_OPEN_EVENT } from "../assistant/assistant-entry";
-import { OpeningApiError } from "../client/api";
+import { OpeningApiError, type OpeningApi } from "../client/api";
 import { resetOpeningLocale, setOpeningLocale } from "../opening-copy";
 import type { TodayResumeState } from "../planning/today-read";
 import { todaySessionHref } from "./action-cards";
@@ -71,7 +69,7 @@ vi.mock("../v3/shell/use-layout-pref", async () => ({
 }));
 
 vi.mock("../shell/review-count", () => ({
-  useDueReviewCount: () => 0,
+  useDueReviewCount: () => 4,
 }));
 
 vi.mock("react-resizable-panels", () => ({
@@ -148,7 +146,10 @@ function makeCompositeRun(overrides: Partial<AgentRunSnapshot> = {}): AgentRunSn
               page: 12,
               label: "线代讲义第 3 章",
               excerpt: "若非零向量 v 满足 Av = λv，则称 λ 为特征值。",
+              chunkId: "11111111-1111-4111-8111-111111111115", paragraph: 1,
             },
+            { sourceId: SOURCE_ID, sourceVersion: 1, page: 12, label: "线代讲义第 3 章",
+              excerpt: "第二段讨论特征子空间。", paragraph: 2, chunkId: "11111111-1111-4111-8111-111111111115" },
           ],
           proposalIds: [],
           artifactRefs: [{ kind: "sprint_draft", targetId: "sprint-1", label: "查看冲刺草案" }],
@@ -357,52 +358,33 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-describe("SuperAgentWorkspace", () => {
-  it("renders /opening/today empty state cleanly with zero fabricated resume cards and working drawer handoff", async () => {
-    const api = createMockApi();
-    const drawerEvents: unknown[] = [];
-    const listener = (event: Event) => drawerEvents.push((event as CustomEvent).detail);
-    window.addEventListener(ASSISTANT_OPEN_EVENT, listener);
+function todayApi() {
+  return {
+    listTeachingActivities: vi.fn(async () => []),
+    listTasks: vi.fn(async () => ({ tasks: [] })),
+    getToday: vi.fn(async (date: string) => ({ date, acceptedVersion: 0, blocks: [], hardBlocks: [] })),
+  } as unknown as OpeningApi;
+}
+
+describe("Today and Agent handoff", () => {
+  it("keeps all courses and the exact typed question handoff available for a returning learner", async () => {
+    const location = Object.getOwnPropertyDescriptor(window, "location")!;
+    const assign = vi.fn();
+    Object.defineProperty(window, "location", { configurable: true, value: { ...window.location, assign } });
 
     try {
-      const emptyState: TodayResumeState = {
-        kind: "empty",
-        courses: { status: "ready", items: [] },
+      const state: TodayResumeState = {
+        kind: "ready", courses: { status: "ready", items: [{ id: COURSE_1, title: "线性代数", archivedAt: null }] },
       };
-
       await act(async () => {
-        root.render(
-          createElement(SuperAgentWorkspace, {
-            mode: "today",
-            todayState: emptyState,
-            timeZone: "Asia/Shanghai",
-            api,
-          }),
-        );
+        root.render(createElement(TodayDashboard, { state, timeZone: "Asia/Shanghai", api: todayApi() }));
       });
-
-      expect(host.querySelector("h1")?.textContent).toBe("今日学习");
-      expect(host.querySelector("h2")?.textContent).toBe("从第一门课程开始");
-
-      const firstCourseLink = Array.from(host.querySelectorAll("a")).find(
-        link => link.textContent?.trim() === "添加第一门课",
-      );
-      expect(firstCourseLink?.getAttribute("href")).toBe("/opening/courses/new");
-
       const allCoursesLink = Array.from(host.querySelectorAll("a")).find(
         link => link.textContent?.trim() === "全部课程",
       );
       expect(allCoursesLink?.getAttribute("href")).toBe("/opening/courses");
 
-      // Zero fabricated resume data
-      expect(host.querySelector('article[aria-label="继续学习"]')).toBeNull();
-      expect(host.textContent).not.toContain("上次学习：");
-
-      // Cold-start right-hand workshop is completely unmounted
-      expect(host.querySelector("[data-super-agent-workshop]")).toBeNull();
-
-      // Today textbox + 继续提问 toggle
-      const input = host.querySelector('textarea[aria-label="向 AI 提问"]') as HTMLTextAreaElement;
+      const input = host.querySelector('input[aria-label="向 AI 提问"]') as HTMLInputElement;
       expect(input).not.toBeNull();
       expect(input.disabled).toBe(false);
 
@@ -419,23 +401,44 @@ describe("SuperAgentWorkspace", () => {
       await act(async () => {
         continueBtn.click();
       });
-      expect(drawerEvents).toHaveLength(1);
+      expect(assign).toHaveBeenCalledOnce();
+      const href = new URL(assign.mock.calls[0]![0], "https://study.invalid");
+      expect(href.pathname).toBe("/opening/agent");
+      expect(consumeAgentIntake(href.searchParams.get("intake")!)?.text).toBe("如何开始学习？");
     } finally {
-      window.removeEventListener(ASSISTANT_OPEN_EVENT, listener);
+      Object.defineProperty(window, "location", location);
     }
   });
 
-  it("renders /opening/agent with 消息输入, 拍题, and 上传 enabled immediately on mount and back link", async () => {
+  it("renders /opening/today true empty state with only course/practice CTAs while preserving real pending suggestions", async () => {
+    const emptyState: TodayResumeState = { kind: "empty", courses: { status: "ready", items: [] } };
+    await act(async () => {
+      root.render(createElement(TodayDashboard, { state: emptyState, timeZone: "Asia/Shanghai", api: todayApi() }));
+    });
+    expect(host.querySelector("h1")?.textContent).toBe("今日学习");
+    expect(host.textContent).toContain("从第一门课程开始");
+    expect(host.querySelector('[data-today-primary-cta="true"]')?.getAttribute("href")).toBe("/opening/courses/new");
+    expect(host.querySelector('[data-today-practice-cta="true"]')?.getAttribute("href")).toBe("/opening/practice?import=1");
+    expect(host.querySelector('article[aria-label="继续学习"],[data-super-agent-workshop],[data-today-ask],[data-super-agent-intent-chips],[data-testid="today-practice-entry"],[aria-label="我的课程"],nav[aria-label="复习安排"]')).toBeNull();
+    expect(host.querySelector('[data-today-action-card="due-reviews"] a')?.getAttribute("href")).toBe("/opening/review?tab=cards");
+    expect(host.textContent).not.toContain("上次学习：");
+    await act(async () => {
+      root.render(createElement(TodayDashboard, {
+        state: { ...emptyState, kind: "ready", pendingReviews: { count: 1, href: "/opening/agent?panel=suggestions" } },
+        timeZone: "Asia/Shanghai", api: todayApi(),
+      }));
+    });
+    expect(host.querySelector('[data-today-action-card="pending-suggestions"] a')?.getAttribute("href")).toBe("/opening/agent?panel=suggestions");
+  });
+
+  it("keeps the task composer in the Agent shell with 消息输入, 拍题, and 上传 ready", async () => {
     const api = createMockApi();
     await act(async () => {
-      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
+      root.render(createElement(SuperAgentWorkspace, { api }));
     });
 
-    expect(host.querySelector("h1")?.textContent).toBe("AI 助手");
-    const backLink = Array.from(host.querySelectorAll("a")).find(
-      link => link.textContent?.trim() === "返回自由对话与材料阅读",
-    );
-    expect(backLink?.getAttribute("href")).toBe("/opening/agent");
+    expect(host.querySelector("h1")).toBeNull();
+    expect(host.textContent).not.toContain("返回自由对话与材料阅读");
     const input = host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement;
     expect(input).not.toBeNull();
     expect(input.disabled).toBe(false);
@@ -453,7 +456,7 @@ describe("SuperAgentWorkspace", () => {
     function StatefulParent() {
       const [state, setState] = useState<Guard | null>(null);
       guard = state;
-      return createElement(SuperAgentWorkspace, { mode: "agent", api, onStartNewGuardChange: setState });
+      return createElement(SuperAgentWorkspace, { api, onStartNewGuardChange: setState });
     }
     await act(async () => {
       root.render(createElement(StatefulParent));
@@ -475,7 +478,7 @@ describe("SuperAgentWorkspace", () => {
       getRun: vi.fn(async () => ({ run: linkedRun, proposals: [makeProposal()] })),
     });
     await act(async () => {
-      root.render(createElement(SuperAgentWorkspace, { mode: "agent", initialRunId: RUN_ID, api }));
+      root.render(createElement(SuperAgentWorkspace, { initialRunId: RUN_ID, api }));
     });
     expect(api.getRun).toHaveBeenCalledWith(RUN_ID, expect.any(AbortSignal));
     expect(api.listRuns).not.toHaveBeenCalled();
@@ -483,15 +486,14 @@ describe("SuperAgentWorkspace", () => {
   });
 
   it("caps real Today action cards strictly at <= 3 when many courses exist", async () => {
-    const api = createMockApi();
     const state: TodayResumeState = {
       kind: "ready",
-      pendingReviews: { count: 3, href: "/opening/suggestions" },
+      pendingReviews: { count: 3, href: "/opening/agent?panel=suggestions" },
       courses: {
         status: "ready",
         items: [
           { id: COURSE_1, title: "线性代数", archivedAt: null, weeklyMinutes: 210 },
-          { id: COURSE_2, title: "概率论", archivedAt: null, targetDate: "2026-12-20" },
+          { id: COURSE_2, title: "概率论", archivedAt: null, learningMode: "exam", targetDate: "2099-12-20" },
           { id: COURSE_3, title: "数据结构", archivedAt: null },
           { id: COURSE_4, title: "计算机网络", archivedAt: null },
         ],
@@ -500,21 +502,14 @@ describe("SuperAgentWorkspace", () => {
 
     await act(async () => {
       root.render(
-        createElement(SuperAgentWorkspace, {
-          mode: "today",
-          todayState: state,
-          initialDueCardCount: 4,
-          api,
-        }),
+        createElement(TodayDashboard, { state, api: todayApi() }),
       );
     });
-
-    const prioritySection = host.querySelector('section[aria-label="今日优先行动"]');
-    expect(prioritySection).not.toBeNull();
-    const primaryArticle = prioritySection?.querySelector('article[aria-label="继续学习"]');
-    expect(primaryArticle).not.toBeNull();
-
-    const primaryCta = primaryArticle?.querySelector('a[data-today-primary-cta="true"]');
+    const actions = host.querySelectorAll("[data-today-action-card]");
+    expect(actions).toHaveLength(3);
+    const primary = host.querySelectorAll('a[data-today-primary-cta="true"]');
+    expect(primary).toHaveLength(1);
+    const primaryCta = primary[0];
     const expectedSession = todaySessionHref({
       href: `/opening/courses/${COURSE_1}/study`,
       label: "线性代数",
@@ -523,16 +518,16 @@ describe("SuperAgentWorkspace", () => {
     expect(primaryCta?.getAttribute("data-today-session")).toBe("true");
     expect(primaryCta?.getAttribute("href")).toBe(expectedSession);
 
-    const linksInPriority = prioritySection?.querySelectorAll("a") ?? [];
-    expect(linksInPriority.length).toBeLessThanOrEqual(3);
-    expect(linksInPriority[1]?.getAttribute("href")).toBe(expectedSession);
+    const destinations = [...actions].map(action => action.querySelector("a")?.getAttribute("href"));
+    expect(destinations).toEqual(["/opening/review?tab=cards", "/opening/agent?panel=suggestions", `/opening/courses/${COURSE_2}/exam`]);
+    expect(destinations).not.toContain(expectedSession);
   });
 
   it("dispatches contract-valid payload, renders live pills & honest outcome_unknown, steers, cancels, confirms proposal, and mounts/closes SplitView workshop on demand", async () => {
     vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
     const api = createMockApi();
     await act(async () => {
-      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
+      root.render(createElement(SuperAgentWorkspace, { api }));
     });
 
     const composer = host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement;
@@ -616,6 +611,11 @@ describe("SuperAgentWorkspace", () => {
       `/opening/library?tab=materials&source=${SOURCE_ID}&version=1&page=12`,
     );
 
+    const second = Array.from(host.querySelectorAll("button")).filter(b => b.textContent?.includes("线代讲义第 3 章 · 第 12 页"))[1]!;
+    await act(async () => second.click());
+    const pane = host.querySelector('[data-super-agent-workshop="citation"]')!;
+    expect(pane.textContent).toContain("第二段讨论特征子空间。");
+    expect(pane.querySelector("a")?.getAttribute("href")).toContain("chunkId=11111111-1111-4111-8111-111111111115&paragraph=2");
     // Switch workshop to blind quiz
     const blindQuizBtn = Array.from(host.querySelectorAll("button")).find(
       btn => btn.textContent?.trim() === "开始盲测",
@@ -653,7 +653,7 @@ describe("SuperAgentWorkspace", () => {
     // Case A: upload succeeds with attachment-only submit (empty text)
     const apiOk = createMockApi();
     await act(async () => {
-      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api: apiOk }));
+      root.render(createElement(SuperAgentWorkspace, { api: apiOk }));
     });
     const fileInput = host.querySelector('input[type="file"][multiple]') as HTMLInputElement;
     await act(async () => {
@@ -681,7 +681,7 @@ describe("SuperAgentWorkspace", () => {
       }),
     });
     await act(async () => {
-      root.render(createElement(SuperAgentWorkspace, { key: "fail", mode: "agent", api: apiFail }));
+      root.render(createElement(SuperAgentWorkspace, { key: "fail", api: apiFail }));
     });
     const composer = host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement;
     const fileInput2 = host.querySelector('input[type="file"][multiple]') as HTMLInputElement;
@@ -718,7 +718,7 @@ describe("SuperAgentWorkspace", () => {
     });
 
     await act(async () => {
-      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
+      root.render(createElement(SuperAgentWorkspace, { api }));
     });
     const composer = host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement;
     await act(async () => {
@@ -787,7 +787,7 @@ describe("SuperAgentWorkspace", () => {
     });
 
     await act(async () => {
-      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
+      root.render(createElement(SuperAgentWorkspace, { api }));
     });
 
     const composer = host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement;
@@ -824,7 +824,7 @@ describe("SuperAgentWorkspace", () => {
     });
 
     await act(async () => {
-      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
+      root.render(createElement(SuperAgentWorkspace, { api }));
     });
     const composer = host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement;
     await act(async () => {
@@ -863,7 +863,7 @@ describe("SuperAgentWorkspace", () => {
     });
 
     await act(async () => {
-      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
+      root.render(createElement(SuperAgentWorkspace, { api }));
     });
 
     // Open proposal detail in right-hand workshop so the same proposal renders in both stream and workshop
@@ -908,7 +908,7 @@ describe("SuperAgentWorkspace", () => {
     });
 
     await act(async () => {
-      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
+      root.render(createElement(SuperAgentWorkspace, { api }));
     });
 
     expect(api.listRuns).toHaveBeenCalledWith(5, expect.any(AbortSignal));
@@ -956,7 +956,7 @@ describe("SuperAgentWorkspace", () => {
     });
 
     await act(async () => {
-      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
+      root.render(createElement(SuperAgentWorkspace, { api }));
     });
 
     const composer = host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement;
@@ -1030,7 +1030,7 @@ describe("SuperAgentWorkspace", () => {
 
     const api = createMockApi({ uploadAttachment, dispatchRun });
     await act(async () => {
-      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
+      root.render(createElement(SuperAgentWorkspace, { api }));
     });
 
     const fileInput = host.querySelector('input[type="file"][multiple]') as HTMLInputElement;
@@ -1152,7 +1152,7 @@ describe("SuperAgentWorkspace", () => {
     });
 
     await act(async () => {
-      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
+      root.render(createElement(SuperAgentWorkspace, { api }));
     });
 
     const composer = host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement;
@@ -1246,7 +1246,7 @@ describe("SuperAgentWorkspace", () => {
     });
 
     await act(async () => {
-      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
+      root.render(createElement(SuperAgentWorkspace, { api }));
     });
     const composer = host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement;
     await act(async () => {
@@ -1314,7 +1314,7 @@ describe("SuperAgentWorkspace", () => {
     });
 
     await act(async () => {
-      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
+      root.render(createElement(SuperAgentWorkspace, { api }));
     });
     const composer = host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement;
     const getDispatchBtn = () =>
@@ -1373,7 +1373,7 @@ describe("SuperAgentWorkspace", () => {
     });
 
     await act(async () => {
-      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
+      root.render(createElement(SuperAgentWorkspace, { api }));
     });
 
     // Open proposal in workshop so it is visible in both stream and SplitView
@@ -1418,7 +1418,7 @@ describe("SuperAgentWorkspace", () => {
     });
 
     await act(async () => {
-      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
+      root.render(createElement(SuperAgentWorkspace, { api }));
     });
 
     const citationBtn = Array.from(host.querySelectorAll("button")).find(btn =>
@@ -1454,7 +1454,6 @@ describe("SuperAgentWorkspace", () => {
         root.render(
           createElement(SuperAgentWorkspace, {
             key: `deep-link-${status}`,
-            mode: "agent",
             initialRunId: RUN_ID,
             api,
           }),
@@ -1487,7 +1486,7 @@ describe("SuperAgentWorkspace", () => {
     });
 
     await act(async () => {
-      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
+      root.render(createElement(SuperAgentWorkspace, { api }));
     });
 
     const openPicker = async () => {
@@ -1564,7 +1563,7 @@ describe("SuperAgentWorkspace", () => {
     });
 
     await act(async () => {
-      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
+      root.render(createElement(SuperAgentWorkspace, { api }));
     });
     const composer = host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement;
     const fileInput = host.querySelector('input[type="file"][multiple]') as HTMLInputElement;
@@ -1619,14 +1618,14 @@ describe("SuperAgentWorkspace", () => {
     });
 
     await act(async () => {
-      root.render(createElement(SuperAgentWorkspace, { mode: "agent", initialRunId: RUN_ID, api }));
+      root.render(createElement(SuperAgentWorkspace, { initialRunId: RUN_ID, api }));
     });
     expect(host.querySelector(`[data-super-agent-run="${RUN_ID}"]`)).not.toBeNull();
     expect(host.textContent).toContain("首个任务");
 
     // Switch initialRunId to an unavailable run on the same mounted workspace
     await act(async () => {
-      root.render(createElement(SuperAgentWorkspace, { mode: "agent", initialRunId: RUN_ID_2, api }));
+      root.render(createElement(SuperAgentWorkspace, { initialRunId: RUN_ID_2, api }));
     });
     expect(api.getRun).toHaveBeenCalledWith(RUN_ID_2, expect.any(AbortSignal));
     expect(host.querySelector(`[data-super-agent-run="${RUN_ID}"]`)).toBeNull();
@@ -1642,7 +1641,7 @@ describe("SuperAgentWorkspace", () => {
     });
 
     await act(async () => {
-      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
+      root.render(createElement(SuperAgentWorkspace, { api }));
     });
 
     const openQuiz = async () => {
@@ -1714,7 +1713,7 @@ describe("SuperAgentWorkspace", () => {
     });
 
     await act(async () => {
-      root.render(createElement(SuperAgentWorkspace, { mode: "agent", initialRunId: null, api }));
+      root.render(createElement(SuperAgentWorkspace, { initialRunId: null, api }));
     });
 
     const composer = host.querySelector('textarea[aria-label="消息输入"]') as HTMLTextAreaElement;
@@ -1731,7 +1730,7 @@ describe("SuperAgentWorkspace", () => {
 
     // While dispatchRun is still in flight, initialRunId switches to RUN_ID_2 on the same instance.
     await act(async () => {
-      root.render(createElement(SuperAgentWorkspace, { mode: "agent", initialRunId: RUN_ID_2, api }));
+      root.render(createElement(SuperAgentWorkspace, { initialRunId: RUN_ID_2, api }));
     });
     expect(host.querySelector(`[data-super-agent-run="${RUN_ID_2}"]`)).not.toBeNull();
     expect(host.textContent).toContain("新链接的目标任务");
@@ -1749,84 +1748,10 @@ describe("SuperAgentWorkspace", () => {
     expect(api.getRun).not.toHaveBeenCalledWith(RUN_ID);
   });
 
-  it("forwards teachingCompileEnabled={false} to standalone TeachingContinueEntry and hides compile CTA", async () => {
-    const standaloneActivity: TeachingActivity = {
-      id: "11111111-1111-4111-8111-111111111119",
-      workspaceId: WS_ID,
-      ownerUserId: USER_ID,
-      courseId: null,
-      status: "active",
-      generateStatus: "ready",
-      intentKind: "topic",
-      intentSummary: "特征值独立主题学习",
-      sourceIds: [],
-      pathVersion: 1,
-      contentVersion: 0,
-      clientKey: "today-topic:disabled-compiler",
-      createdAt: ISO,
-      updatedAt: ISO,
-    };
-    const api = createMockApi();
-    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
-
-    await act(async () => {
-      root.render(
-        createElement(
-          OpeningCapabilitiesContext.Provider,
-          {
-            value: {
-              ...CLOSED_CAPABILITIES,
-              teachingLoop: { api: true, ui: true },
-            },
-          },
-          createElement(SuperAgentWorkspace, {
-            mode: "today",
-            todayState: { kind: "empty", courses: { status: "ready", items: [] } },
-            todayActivities: [standaloneActivity],
-            timeZone: "Etc/UTC",
-            teachingCompileEnabled: false,
-            api,
-          }),
-        ),
-      );
-    });
-
-    const primaryCta = host.querySelector<HTMLButtonElement>(
-      'button[data-today-primary-cta="true"]',
-    );
-    expect(primaryCta).not.toBeNull();
-
-    await act(async () => {
-      primaryCta!.click();
-    });
-
-    expect(host.querySelector('[data-teaching-continue-entry="card"]')).not.toBeNull();
-    expect(host.querySelector('[data-teaching-content-state="disabled"]')).not.toBeNull();
-    expect(host.querySelector('[data-teaching-request-compile="true"]')).toBeNull();
-    expect(host.textContent).not.toContain("生成并开始学习");
-  });
-
-  it("renders today cold-start intent chips (max 3 by default with collapsible 更多模板), prefills & focuses without auto-dispatching, exposes flagship links, and hides chips/onboarding during active runs", async () => {
-    const api = createMockApi();
-    const emptyState: TodayResumeState = {
-      kind: "empty",
-      courses: { status: "ready", items: [] },
-    };
-
-    await act(async () => {
-      root.render(
-        createElement(SuperAgentWorkspace, {
-          mode: "today",
-          todayState: emptyState,
-          timeZone: "Asia/Shanghai",
-          api,
-        }),
-      );
-    });
-
-    const subtitle = host.querySelector('[data-super-agent-subtitle="today"]');
-    expect(subtitle?.textContent).toContain("先看独立掌握进度与今日重点，所有安排变更由你确认");
-
+  it("expands Today templates, keeps links direct and prefills the shared input without dispatch", async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    await act(async () => root.render(createElement(TodayAskBar)));
     const chipsList = host.querySelector('[data-super-agent-intent-chips="today"]');
     expect(chipsList).not.toBeNull();
     const prefillButtons = chipsList!.querySelectorAll<HTMLButtonElement>(
@@ -1835,9 +1760,8 @@ describe("SuperAgentWorkspace", () => {
     const defaultNavLinks = chipsList!.querySelectorAll<HTMLAnchorElement>(
       'a[data-intent-chip-kind="navigate"]',
     );
-    expect(prefillButtons).toHaveLength(2);
-    expect(defaultNavLinks).toHaveLength(1);
-    expect(defaultNavLinks[0]?.getAttribute("href")).toBe("/opening/courses/cartridges/stack-408");
+    expect(prefillButtons).toHaveLength(3);
+    expect(defaultNavLinks).toHaveLength(0);
 
     const moreToggle = chipsList!.querySelector<HTMLButtonElement>(
       'button[data-super-agent-more-chips="true"]',
@@ -1867,61 +1791,27 @@ describe("SuperAgentWorkspace", () => {
       "/opening/courses/cartridges",
     ]);
 
-    const input = host.querySelector('textarea[aria-label="向 AI 提问"]') as HTMLTextAreaElement;
+    const input = host.querySelector('input[aria-label="向 AI 提问"]') as HTMLInputElement;
     expect(input.value).toBe("");
 
     await act(async () => {
-      prefillButtons[0]!.click();
+      chipsList!.querySelector<HTMLButtonElement>('[data-intent-chip-id="today-handout-blind-quiz"]')!.click();
     });
 
     expect(input.value).toBe("上传带答案讲义，封存答案并出 3 题盲测");
     expect(document.activeElement).toBe(input);
-    expect(api.dispatchRun).not.toHaveBeenCalled();
-    expect(api.uploadAttachment).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
     expect(host.querySelector("[data-super-agent-workshop]")).toBeNull();
-
-    // Dispatching hides intent chips and onboarding clutter while a run is active; 新任务 resets cleanly.
-    const dispatchBtn = Array.from(host.querySelectorAll("button")).find(btn =>
-      btn.textContent?.includes("派发任务"),
-    )!;
-    await act(async () => {
-      dispatchBtn.click();
-    });
-    expect(api.dispatchRun).toHaveBeenCalledTimes(1);
-    expect(host.querySelector('[data-super-agent-intent-chips="today"]')).toBeNull();
-    expect(host.querySelector('section[aria-label="开始第一门课程"]')).toBeNull();
-
-    const newTaskBtn = host.querySelector<HTMLButtonElement>('button[data-super-agent-new-task="true"]');
-    expect(newTaskBtn).not.toBeNull();
-    expect(newTaskBtn?.textContent).toContain("新任务");
-
-    const cancelBtn = Array.from(host.querySelectorAll("button")).find(
-      btn => btn.textContent?.trim() === "取消任务",
-    )!;
-    expect(cancelBtn).toBeDefined();
-    await act(async () => {
-      cancelBtn.click();
-    });
-    const resetBtn = Array.from(host.querySelectorAll("button")).find(
-      btn => btn.textContent?.trim() === "开始新任务",
-    )!;
-    expect(resetBtn).toBeDefined();
-    await act(async () => {
-      resetBtn.click();
-    });
-    expect(host.querySelector('[data-super-agent-intent-chips="today"]')).not.toBeNull();
-    expect(host.querySelector('section[aria-label="开始第一门课程"]')).not.toBeNull();
+    expect(host.querySelector('button[type="submit"]')?.textContent).toBe("继续提问");
   });
 
   it("renders agent cold-start intent chips in zh and en (max 3 default + 更多模板), prefills without auto-submitting, and collapses on linked active run", async () => {
     const api = createMockApi();
     await act(async () => {
-      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api }));
+      root.render(createElement(SuperAgentWorkspace, { api }));
     });
 
-    const subtitleZh = host.querySelector('[data-super-agent-subtitle="agent"]');
-    expect(subtitleZh?.textContent).toBe("贴外部 AI 讲解验真懂、封存讲义答案盲测，或随时追问沉淀笔记");
-
+    expect(host.querySelector("h1")).toBeNull();
     const chipsList = host.querySelector('[data-super-agent-intent-chips="agent"]');
     expect(chipsList).not.toBeNull();
     const prefillButtons = chipsList!.querySelectorAll<HTMLButtonElement>(
@@ -1963,14 +1853,11 @@ describe("SuperAgentWorkspace", () => {
     expect(document.activeElement).toBe(input);
     expect(api.dispatchRun).not.toHaveBeenCalled();
 
-    // Switching locale updates header subtitle and chips to English without network requests.
+    // Switching locale updates task labels and chips to English without network requests.
     await act(async () => {
       setOpeningLocale("en");
     });
-    expect(host.querySelector("h1")?.textContent).toBe("AI Assistant");
-    expect(host.querySelector('[data-super-agent-subtitle="agent"]')?.textContent).toContain(
-      "Blind-check ChatGPT explanations, seal handout answers",
-    );
+    expect(host.querySelector('[data-super-agent-intent-chips="agent"]')?.getAttribute("aria-label")).toBe("Exploration prompts and studio shortcuts");
     expect(
       host
         .querySelector('[data-intent-chip-id="agent-knowledge-map"]')
@@ -1980,7 +1867,7 @@ describe("SuperAgentWorkspace", () => {
 
     // When an initialRunId loads a run, chips collapse immediately and 新任务 resets back.
     await act(async () => {
-      root.render(createElement(SuperAgentWorkspace, { mode: "agent", initialRunId: RUN_ID, api }));
+      root.render(createElement(SuperAgentWorkspace, { initialRunId: RUN_ID, api }));
     });
     expect(host.querySelector(`[data-super-agent-run="${RUN_ID}"]`)).not.toBeNull();
     expect(host.querySelector('[data-super-agent-intent-chips="agent"]')).toBeNull();
@@ -2008,7 +1895,7 @@ describe("SuperAgentWorkspace", () => {
     });
 
     await act(async () => {
-      root.render(createElement(SuperAgentWorkspace, { mode: "agent", initialRunId: RUN_ID, api }));
+      root.render(createElement(SuperAgentWorkspace, { initialRunId: RUN_ID, api }));
     });
 
     const runSection = host.querySelector(`[data-super-agent-run="${RUN_ID}"]`)!;
@@ -2090,7 +1977,7 @@ describe("SuperAgentWorkspace", () => {
     const api = createMockApi({ listSources: vi.fn(async () => sources) });
 
     await act(async () => {
-      root.render(createElement(SuperAgentWorkspace, { mode: "agent", initialSourceId: thirteenth.id, api }));
+      root.render(createElement(SuperAgentWorkspace, { initialSourceId: thirteenth.id, api }));
     });
     await vi.waitFor(() => expect(host.textContent).toContain(thirteenth.name));
 
@@ -2115,7 +2002,6 @@ describe("SuperAgentWorkspace", () => {
     await act(async () => {
       root.render(
         createElement(SuperAgentWorkspace, {
-          mode: "agent",
           api,
           initialAutoAnalyze: { sourceIds: [sourceId], courseId },
           onAutoAnalyzeConsumed: onConsumed,
@@ -2140,7 +2026,6 @@ describe("SuperAgentWorkspace", () => {
     await act(async () => {
       root.render(
         createElement(SuperAgentWorkspace, {
-          mode: "agent",
           api,
           initialAutoAnalyze: { sourceIds: [] },
         }),
@@ -2161,10 +2046,10 @@ describe("SuperAgentWorkspace", () => {
         return new Promise<{ run: ReturnType<typeof makeCompositeRun>; replayed: boolean }>(resolve => { resolveFirst = resolve; });
       }),
     });
-    await act(async () => { root.render(createElement(SuperAgentWorkspace, { mode: "agent", api, initialAutoAnalyze: { sourceIds: [sourceId] } })); });
+    await act(async () => { root.render(createElement(SuperAgentWorkspace, { api, initialAutoAnalyze: { sourceIds: [sourceId] } })); });
     await act(async () => { root.unmount(); });
     root = createRoot(host);
-    await act(async () => { root.render(createElement(SuperAgentWorkspace, { mode: "agent", api, initialAutoAnalyze: { sourceIds: [sourceId] } })); });
+    await act(async () => { root.render(createElement(SuperAgentWorkspace, { api, initialAutoAnalyze: { sourceIds: [sourceId] } })); });
     expect(keys).toHaveLength(2);
     expect(keys[0]).toBe(keys[1]);
     await act(async () => {
@@ -2186,7 +2071,7 @@ describe("SuperAgentWorkspace", () => {
     const listCourses = vi.fn().mockResolvedValue([{ id: COURSE_1, title: "高等数学", archivedAt: null }]);
     const api = createMockApi({ uploadAttachment, ensureCourseMaterials, dispatchRun, listCourses });
     await act(async () => {
-      root.render(createElement(SuperAgentWorkspace, { mode: "agent", api, initialCourseId: COURSE_1 }));
+      root.render(createElement(SuperAgentWorkspace, { api, initialCourseId: COURSE_1 }));
     });
     expect(host.textContent).toContain("高等数学");
     const fileInput = host.querySelector('input[type="file"][multiple]') as HTMLInputElement;

@@ -229,7 +229,7 @@ describe("MessageList", () => {
       currentVersions: { [sourceId]: 5 },
     }));
 
-    const viewerHref = sourceViewerHref(sourceId, 3).replaceAll("&", "&amp;");
+    const viewerHref = sourceViewerHref(sourceId, 3, { chunkId: "44444444-4444-4444-8444-444444444444" }).replaceAll("&", "&amp;");
     expect(html).toContain(`href="${viewerHref}"`);
     expect(html).toContain(`href="${sourceDownloadHref(sourceId, 3)}"`);
     expect(html).not.toContain(">v3<");
@@ -248,12 +248,12 @@ describe("MessageList", () => {
         role: "assistant",
         text: "定义见第 2 页[2]。",
         citationLabels: [],
-        citations: [citation("44444444-4444-4444-8444-444444444441", 1), citation("44444444-4444-4444-8444-444444444442", 2)],
+        citations: [1, 2].map(paragraph => ({ ...citation("44444444-4444-4444-8444-444444444442", 2), paragraph })),
         status: "complete",
       }],
     }));
     const inline = html.match(/<sup[^>]*><a href="([^"]+)"/)?.[1];
-    expect(inline).toBe(sourceViewerHref(sourceId, 3, { page: 2 }).replaceAll("&", "&amp;"));
+    expect(inline).toBe(sourceViewerHref(sourceId, 3, { page: 2, chunkId: "44444444-4444-4444-8444-444444444442", paragraph: 2 }).replaceAll("&", "&amp;"));
     expect(html.split(`href="${inline}"`).length - 1).toBe(2);
   });
 
@@ -277,7 +277,7 @@ describe("MessageList", () => {
       sourceNames: { [sourceId]: "notes.pdf" },
     }));
 
-    const viewerHref = sourceViewerHref(sourceId, 1, { page: 3 }).replaceAll("&", "&amp;");
+    const viewerHref = sourceViewerHref(sourceId, 1, { page: 3, chunkId: "44444444-4444-4444-8444-444444444444" }).replaceAll("&", "&amp;");
     expect(html).toContain(`href="${viewerHref}"`);
     expect(html).toContain("page=3");
     expect(html).toContain(citationChipLabel({

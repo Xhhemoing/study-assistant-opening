@@ -74,6 +74,11 @@ describe("StudyPackIR v2 · Kaoyan Limit Flagship Pack", () => {
     });
     expect(freeOk.correct).toBe(true);
     expect(freeOk.visualState).toBe("solid_badge");
+    const submit = (submittedExpr: string) => evaluatePackAttempt(KAOYAN_LIMIT_GOLD_PACK, {
+      itemId: "U02_VARIANT_7D", hintsUsed: 0, workedExposed: false, microPatchExposed: false, hoursSinceFirstSeen: 30, submittedExpr,
+    });
+    expect(submit("1 1/22")).toMatchObject({ correct: false, masteryImpact: "incorrect_diagnostic" });
+    expect(submit("11 / 22").correct).toBe(true);
 
     // step_cloze requires intermediate slot match
     const clozeOk = evaluatePackAttempt(KAOYAN_LIMIT_GOLD_PACK, {

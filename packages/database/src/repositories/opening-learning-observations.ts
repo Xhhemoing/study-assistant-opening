@@ -1,4 +1,6 @@
 import { syncOpeningAutomaticErrorCard } from "./opening-auto-error-cards";
+import { assertMatrixPractice } from "./opening-matrix-evaluation";
+import type { MatrixExerciseInput } from "@aistudy/contracts";
 import { hasOpeningSpanCourseBinding, readOpeningSpanCourseBinding, readOpeningSpanCourseAttempt } from "./opening-span-course-binding";
 import { readOpeningAutoGradeSkip, readOpeningAutoGradeAdmissionTime, type OpeningAutoGradePolicy } from "./opening-auto-grade-policy";
 import { randomUUID } from "node:crypto";
@@ -83,7 +85,7 @@ export async function insertOpeningLearningObservationInTx(tx: TransactionSql, s
   if (attempt) await readOpeningSpanCourseAttempt(tx, scope, attempt, courseSpan);
   const [existing] = await tx`SELECT * FROM opening_learning_observations WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId} AND client_key=${input.clientKey}`;
   const retestActivities = input.retestId ? await tx`SELECT id, candidate_id, course_id, skill_label, requirement_key, task_id, status,
-    not_before_at, recommended_at, scheduled_start_at
+    not_before_at, recommended_at, scheduled_start_at,learning_protocol->>'protocolId' AS protocol_id
     FROM opening_retest_activities
     WHERE workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}
       AND (candidate_id=${input.retestId} OR id=${input.retestId} OR candidate_reference_id=${input.retestId}) FOR UPDATE` : [];
@@ -184,6 +186,13 @@ export async function insertOpeningLearningObservationInTx(tx: TransactionSql, s
   const examEvaluation = await evaluateOpeningExamAttempt(tx, scope, attempt, input.answer, attemptSources, opts.examSprintPublication === true);
   const spanEvaluation = examEvaluation ? null : await evaluateOpeningSpanAttempt(tx, scope, attempt, input.answer, attemptSources);
   const matrixEvaluation = examEvaluation || spanEvaluation ? null : await evaluateOpeningMatrixAttempt(tx, scope, attempt, input.answer, attemptSources);
+  const exercise = (attempt?.create_intent as {matrixExercise?: MatrixExerciseInput} | undefined)?.matrixExercise;
+  if (exercise?.retestId || retestActivity?.protocol_id === "matrix-practice-v1") {
+    if (!exercise?.retestId || exercise.retestId !== retestActivity?.candidate_id || !matrixEvaluation)
+      throw learningError("VALIDATION", "请提交这次复习中打开的原题。");
+    await assertMatrixPractice(tx, scope, input.courseId, exercise, (attempt!.source_versions as Record<string,number>)[exercise.sourceId]);
+    if (matrixEvaluation.decision === "abstain") throw learningError("VALIDATION", "无法核对这份答案。请检查材料和坐标格式后再试。");
+  }
   const teachingArgs = [tx, scope, attempt, input.answer, attemptSources] as const;
   const teachingEvaluation = examEvaluation || spanEvaluation || matrixEvaluation ? null : reservedAttempt
     ? await evaluateOpeningTeachingKeyAttempt(...teachingArgs, input.assistance, Boolean(input.referenceCheck || referenceSourceId), Boolean(opts.workSource))
@@ -222,6 +231,7 @@ export async function insertOpeningLearningObservationInTx(tx: TransactionSql, s
     specVersion: controlledEvaluation.specVersion, decision: controlledEvaluation.decision, outcome: controlledEvaluation.outcome,
     reasonCodes: reservedQualification?.eligible ? [...controlledEvaluation.reasonCodes, "reserved_blind_solve"] : controlledEvaluation.reasonCodes,
     evaluatedAt: recordedAt,
+    ...(matrixEvaluation?.work ? { work: matrixEvaluation.work } : {}),
     ...(spanEvaluation ? { skills: spanEvaluation.skills, coreEvidenceComplete: spanEvaluation.coreEvidenceComplete, membershipOutcome: spanEvaluation.membershipOutcome } : {}),
   } : null;
   const effectiveOutcome = controlledEvaluation?.outcome ?? input.outcome;
@@ -294,7 +304,7 @@ export async function insertOpeningLearningObservationInTx(tx: TransactionSql, s
   await linkSkillEvidence(id);
   // Ordinary observations enqueue a delayed-retest scan in the same transaction.
   // Retest completions must not scan again (avoid immediate re-proposal).
-  if (!retestActivity) {
+  if (!retestActivity && exercise?.exerciseKey !== "nearest") {
     const jobId = randomUUID();
     const scanKey = `retest-scan:${input.courseId}:${id}`;
     const [workspace] = await tx`SELECT privacy_epoch FROM workspaces

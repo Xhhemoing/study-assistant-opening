@@ -22,9 +22,9 @@ import {
   DEFAULT_OPENING_ADAPTIVE_PREFS,
   openingAdaptivePrefsPatchSchema,
 } from "@aistudy/contracts";
-import { TodayBriefingWorkspace } from "../planning/today-briefing-workspace";
+import { TodayPriorityActions } from "../planning/today-priority-actions";
 import { localDateKey, resolveTodayTimeZone } from "../planning/today-view";
-import { consumeAgentIntake, getTodaySnoozedCardIds } from "../assistant/agent-intake";
+import { getTodaySnoozedCardIds } from "../assistant/agent-intake";
 import { MessageActions } from "../assistant/message-actions";
 import {
   parseLlmPlannedKinds,
@@ -179,25 +179,30 @@ describe("v4.6 Phase 1 shared primitives & contracts", () => {
     expect(host.textContent).not.toContain("脉络图");
   });
 
-  it("renders TodayBriefingWorkspace with <= 3 action cards, zero guilt copy, and Quick Launch handoff", async () => {
-    const navigated: string[] = [];
+  it("links only due practice variants alongside the review queue and sprint", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => String(input).endsWith("/ledger")
+      ? Response.json({ dueRetests: [
+          { problemId: "unknown:1", dueAt: 0 }, { problemId: "lhopital:2", dueAt: Date.now() + 120000 },
+          { problemId: "pv:3", dueAt: Date.now() - 60000 }, { problemId: "missing" },
+        ] })
+      : new Response(null, { status: 404 })));
     await act(async () =>
       root.render(
-        <TodayBriefingWorkspace
+        <TodayPriorityActions
           todayState={{
             kind: "ready",
             courses: {
               status: "ready",
               items: [
                 { id: "c1", title: "高等数学上", archivedAt: null, weeklyMinutes: 140 },
-                { id: "c2", title: "408 操作系统", archivedAt: null, targetDate: "2026-12-20" },
+                { id: "c2", title: "408 操作系统", archivedAt: null, learningMode: "exam", targetDate: "2099-12-20" },
                 { id: "c3", title: "雅思写作", archivedAt: null, weeklyMinutes: 120 },
                 { id: "c4", title: "线性代数", archivedAt: null, weeklyMinutes: 90 },
               ],
             },
           }}
-          initialDueCardCount={12}
-          onNavigate={href => navigated.push(href)}
+          dueCardCount={12}
+          timeZone="UTC"
         />,
       ),
     );
@@ -206,23 +211,11 @@ describe("v4.6 Phase 1 shared primitives & contracts", () => {
     expect(cards.length).toBeLessThanOrEqual(3);
     expect(host.textContent).not.toMatch(/连胜|断签|逾期|欠债|XP|学霸/);
 
-    const quickInput = host.querySelector<HTMLInputElement>('input[aria-label="向 AI 提问"]')!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
-        quickInput,
-        "帮我检查这道泰勒展开",
-      );
-      quickInput.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () => {
-      quickInput.closest("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    });
-
-    expect(navigated).toHaveLength(1);
-    const url = new URL(navigated[0]!, "https://aistudy.local");
-    expect(url.pathname).toBe("/opening/agent");
-    const intakeId = url.searchParams.get("intake")!;
-    expect(consumeAgentIntake(intakeId)?.text).toBe("帮我检查这道泰勒展开");
+    const due = host.querySelector('[data-today-action-card="due-blind-retest"] a');
+    expect(due?.getAttribute("href")).toBe("/opening/practice?discipline=cs408");
+    expect(due?.textContent).toBe("48h 盲测到期：408 变式");
+    expect(cards).toHaveLength(3);
+    expect(host.querySelector("form, h1")).toBeNull();
   });
 
   it("merges offline & memory storage degradation into a single <= 40px system strip", async () => {
@@ -315,11 +308,11 @@ describe("v4.6 Phase 1 shared primitives & contracts", () => {
     // 1. Device A clicks snooze on due-reviews -> sends schema-valid PATCH /api/opening/adaptive-planning
     await act(async () =>
       root.render(
-        <TodayBriefingWorkspace
+        <TodayPriorityActions
           todayState={readyState}
           initialSnoozedCardsByDate={{}}
           timeZone={timeZone}
-          initialDueCardCount={12}
+          dueCardCount={12}
         />,
       ),
     );
@@ -341,12 +334,12 @@ describe("v4.6 Phase 1 shared primitives & contracts", () => {
     sessionStorage.clear();
     await act(async () =>
       root.render(
-        <TodayBriefingWorkspace
+        <TodayPriorityActions
           key="device-b-ssr"
           todayState={readyState}
           initialSnoozedCardsByDate={{ [dateKey]: ["due-reviews"] }}
           timeZone={timeZone}
-          initialDueCardCount={12}
+          dueCardCount={12}
         />,
       ),
     );
@@ -355,11 +348,11 @@ describe("v4.6 Phase 1 shared primitives & contracts", () => {
     sessionStorage.clear();
     await act(async () =>
       root.render(
-        <TodayBriefingWorkspace
+        <TodayPriorityActions
           key="device-b-client-hydrate"
           todayState={readyState}
           timeZone={timeZone}
-          initialDueCardCount={12}
+          dueCardCount={12}
         />,
       ),
     );
@@ -378,12 +371,12 @@ describe("v4.6 Phase 1 shared primitives & contracts", () => {
 
     await act(async () =>
       root.render(
-        <TodayBriefingWorkspace
+        <TodayPriorityActions
           key="device-rollback"
           todayState={readyState}
           initialSnoozedCardsByDate={{}}
           timeZone={timeZone}
-          initialDueCardCount={12}
+          dueCardCount={12}
         />,
       ),
     );

@@ -580,10 +580,22 @@ function inspectSceneBlocks(markdown: string): {
 export function verifyExplanationCompliance(
   markdown: string,
   contract: CompiledExplanationContract,
-  context: { mode: TutorMode; category?: ExplanationQuestionCategory },
+  context: { mode: TutorMode; category?: ExplanationQuestionCategory; unsupportedClaim?: string },
 ): ComplianceVerdict {
   const ast = parseExplanationAst(markdown);
   const violations: ComplianceViolation[] = [];
+  if (context.unsupportedClaim && markdown.includes(context.unsupportedClaim)) {
+    violations.push({ code: "unsupported_reasoning", severity: "hard_locked", repairKind: "full_rewrite",
+      message: "关键理由不能由给定条件推出，请重新核对。" });
+  }
+  if (contract.maxSentences) {
+    const prose = ast.withoutCodeFences.replace(/\${1,2}[^$]+\${1,2}/g, "式");
+    const sentences = prose.split(/[。！？!?]+|(?<!\d)\.(?=\s|$)|\.(?!\d)(?=\s|$)/u).filter(s => /[\p{L}\p{N}]/u.test(s));
+    if (sentences.length > contract.maxSentences) {
+      violations.push({ code: "violated:sentence_limit", severity: "hard_locked", repairKind: "full_rewrite",
+        message: "本轮最多" + contract.maxSentences + "句，合并必要步骤并去掉额外展开。" });
+    }
+  }
 
   // 1. P0 Invariant Redlines
   if (ast.decorativeEmojis.length > 0) {
@@ -682,9 +694,11 @@ export function verifyExplanationCompliance(
         }
         break;
       case "no_skip_steps":
+        // A numbered list can still explicitly omit the argument the learner asked for.
         if (
           context.mode !== "hint" &&
-          (!ast.hasNumberedSteps && (ast.charCount > 80 || /(?:过程从略|同理可得|不再赘述|略去(?:推导|步骤)|显然可得|直接可得)/.test(ast.plainProse)))
+          (/(?:过程从略|不再赘述|略去(?:推导|步骤))/.test(ast.plainProse)
+            || (!ast.hasNumberedSteps && (ast.charCount > 80 || /(?:同理可得|显然可得|直接可得)/.test(ast.plainProse))))
         ) {
           violations.push({
             code: "violated:no_skip_steps",

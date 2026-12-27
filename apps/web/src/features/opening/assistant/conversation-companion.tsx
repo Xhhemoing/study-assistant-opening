@@ -26,7 +26,6 @@ type Session = { key: string; conversationId: string | null; props: AssistantVie
 type Host = {
   freshRevision: number;
   mount: (key: string, props: AssistantViewProps, target: HTMLDivElement, companion: boolean, latestPropsRef?: PropsRef) => () => void;
-  updateStart: (key: string, start: AssistantViewProps["start"]) => void;
   notifyMountPropsChange: () => void;
   subscribeSubmission: (listener: () => void) => () => void;
   getSubmissionSnapshot: (conversationId: string | null | undefined) => HostedConversationSubmissionState;
@@ -125,7 +124,6 @@ export function ConversationCompanionProvider({ children }: { children: ReactNod
         session.props = {
           ...session.props,
           ...(props.api !== undefined ? { api: props.api } : {}),
-          ...(props.start !== undefined ? { start: props.start } : {}),
           ...(props.initialTitle !== undefined ? { initialTitle: props.initialTitle } : {}),
           ...(props.agent !== undefined ? { agent: props.agent } : {}),
           ...(props.resumeBoundConversation ? { resumeBoundConversation: true } : {}),
@@ -180,10 +178,6 @@ export function ConversationCompanionProvider({ children }: { children: ReactNod
       position(owned); evictIdle(); render();
     };
   }, [find, position, render, evictIdle]);
-  const updateStart = useCallback<Host["updateStart"]>((key, start) => {
-    const session = sessions.current.get(key);
-    if (session && session.props.start !== start) { session.props = { ...session.props, start }; render(); }
-  }, [render]);
   const subscribeSubmission = useCallback((listener: () => void) => {
     submissionListeners.current.add(listener);
     return () => { submissionListeners.current.delete(listener); };
@@ -194,8 +188,8 @@ export function ConversationCompanionProvider({ children }: { children: ReactNod
     return session?.submission ?? EMPTY_SUBMISSION_STATE;
   }, []);
   const host = useMemo(
-    () => ({ freshRevision, mount, updateStart, notifyMountPropsChange: render, subscribeSubmission, getSubmissionSnapshot }),
-    [freshRevision, mount, updateStart, render, subscribeSubmission, getSubmissionSnapshot],
+    () => ({ freshRevision, mount, notifyMountPropsChange: render, subscribeSubmission, getSubmissionSnapshot }),
+    [freshRevision, mount, render, subscribeSubmission, getSubmissionSnapshot],
   );
   return <ConversationHost.Provider value={host}>
     {children}
@@ -305,7 +299,6 @@ function HostedConversationSurface({ host, view }: { host: Host; view: Assistant
   const latestPropsRef = useRef(view);
   latestPropsRef.current = view;
   useLayoutEffect(() => target.current ? host.mount(key, latestPropsRef.current, target.current, false, latestPropsRef) : undefined, [host.mount, key]);
-  useLayoutEffect(() => host.updateStart(key, view.start), [host.updateStart, key, view.start]);
   const prevDisabledRef = useRef(Boolean(view.interactionDisabled));
   useLayoutEffect(() => {
     const nextDisabled = Boolean(view.interactionDisabled);

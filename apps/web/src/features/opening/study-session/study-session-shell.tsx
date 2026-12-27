@@ -6,7 +6,7 @@ import { useTransitionRouter } from "../v3/motion/view-transition";
 import { ui } from "../design/ui";
 import { ConfidenceChoice } from "./confidence-choice";
 import { ConversationThread } from "./conversation-thread";
-import { appendConversationEntry, conversationEntry, primaryAction, resultLabel, type ConversationEntry, type PreAnswerConfidence, type StudySessionPort, type StudySessionView } from "./model";
+import { appendConversationEntry, conversationEntry, primaryAction, resultLabel, type ConversationEntry, type PreAnswerConfidence, type ResultAssistance, type StudySessionPort, type StudySessionView } from "./model";
 import { StepRenderer } from "./step-renderers";
 
 type Handlers = {
@@ -16,6 +16,7 @@ type Handlers = {
   onRedo?: () => void;
   onChangeExplanation?: () => void;
   onContinue?: () => void;
+  onAssistance?: (value: ResultAssistance) => void;
   onConfidence?: (value: PreAnswerConfidence | null) => void;
 };
 
@@ -33,6 +34,8 @@ export function StudySessionShell({ view, pending = false, error = "", content, 
   const remediation = view.next?.choiceReason === "remediation_limit";
   const primary = remediation ? { kind: "next" as const, label: on.onChangeExplanation ? "换个讲法" : view.next!.label, disabled: pending } : primaryAction(view, pending);
   const locked = pending || view.sealed || Boolean(view.result);
+  const card = view.step.kind === "card";
+  const StepBody = card ? "div" : "main";
   const questionStep = view.step.kind === "question" ? view.step : null;
   const helpAllowed = questionStep !== null && !(questionStep.purpose === "retest" && !view.result);
   const time = view.step.estimateMinutes != null ? `约 ${view.step.estimateMinutes} 分钟` : view.budgetMinutes != null ? `本次时长 ${view.budgetMinutes} 分钟` : null;
@@ -62,7 +65,7 @@ export function StudySessionShell({ view, pending = false, error = "", content, 
   </div> : null;
 
   return <section className="mx-auto flex min-h-full max-w-(--layout-prose) flex-col text-text" aria-label="学习会话">
-    <header className="sticky top-0 z-10 flex items-center gap-3 border-b border-line bg-bg/95 px-4 py-2 backdrop-blur">
+    {!card ? <header className="sticky top-0 z-10 flex items-center gap-3 border-b border-line bg-bg/95 px-4 py-2 backdrop-blur">
       <div className="min-w-0 flex-1">
         <h1 className="truncate text-sm font-semibold">{view.step.title}</h1>
         <ol className="mt-1.5 flex max-w-64 gap-1" aria-label={`第 ${view.position.index + 1} 步，共 ${view.position.total} 步`}>
@@ -74,11 +77,11 @@ export function StudySessionShell({ view, pending = false, error = "", content, 
       {view.step.kind !== "photo_practice" ? <div className="relative">
         <button type="button" className={ui.icon} aria-label="更多" aria-haspopup="menu" aria-expanded={moreOpen} aria-controls={moreId} onClick={() => setMoreOpen(value => !value)}>⋯</button>
         {moreOpen ? <div id={moreId} role="menu" className="absolute right-0 top-10 z-20 grid min-w-40 rounded-tile border border-line bg-popover p-1 shadow-float motion-safe:animate-pop">
-          {view.step.kind !== "card" ? <button type="button" role="menuitem" className={`${ui.quiet} justify-start`} disabled={pending} onClick={() => { setMoreOpen(false); on.onPause(); }}>暂停并保存</button> : null}
+          <button type="button" role="menuitem" className={`${ui.quiet} justify-start`} disabled={pending} onClick={() => { setMoreOpen(false); on.onPause(); }}>暂停并保存</button>
           <button type="button" role="menuitem" className={`${ui.quiet} justify-start`} disabled={pending} onClick={() => { setMoreOpen(false); on.onReload(); }}>重新读取</button>
         </div> : null}
       </div> : null}
-    </header>
+    </header> : null}
 
     {conversation ? <main className="flex-1 space-y-6 px-4 py-6">
       <ConversationThread history={conversation.history} scrollCursor={conversation.scrollCursor} view={remediation ? { ...view, next: { ...view.next!, alternatives: [] } } : view}
@@ -91,7 +94,7 @@ export function StudySessionShell({ view, pending = false, error = "", content, 
         successor={successorCard ? { action: remediationActions ?? (primaryInThread ? primaryButton : continueButton) } : null} />
       {view.blocked ? <p role="alert" className="text-sm text-warn">{view.blocked}</p> : null}
       {error ? <p role="alert" className="text-sm text-danger">{error}</p> : null}
-    </main> : <main key={view.step.id} className="flex-1 space-y-6 px-4 py-6 motion-safe:animate-text-in">
+    </main> : <StepBody key={card ? "card" : view.step.id} className="flex-1 space-y-6 px-4 py-6 motion-safe:animate-text-in">
       <StepRenderer step={view.step} answer={view.answer} locked={locked} photo={view.photo}
         onEdit={on.onEdit} onSelectGrade={on.onSelectGrade} onChoosePhoto={on.onChoosePhoto} onRemovePhoto={on.onRemovePhoto} content={content} />
       {view.result ? <section aria-live="polite" aria-label="作答结果" className="space-y-2 rounded-tile border border-line bg-surface p-4 motion-safe:animate-pop">
@@ -114,8 +117,18 @@ export function StudySessionShell({ view, pending = false, error = "", content, 
         <a key={link.href} className={ui.quiet} href={link.href}>{link.label}</a>)}</div> : null}
       {view.blocked ? <p role="alert" className="text-sm text-warn">{view.blocked}</p> : null}
       {error ? <p role="alert" className="text-sm text-danger">{error}</p> : null}
-    </main>}
+    </StepBody>}
 
+    {view.assistance && on.onAssistance && !view.blocked && <label className="flex items-center gap-2 px-4 py-2 text-xs text-text-2">
+      本题用过的帮助
+      <select className={`${ui.input} h-9 w-auto text-sm`} disabled={locked} value={view.assistance}
+        onChange={event => on.onAssistance!(event.currentTarget.value as ResultAssistance)}>
+        <option value="independent" disabled={view.help.level !== "none"}>未使用数学帮助</option>
+        <option value="hinted" disabled={view.help.level === "revealed"}>用过数学提示</option>
+        <option value="revealed">看过本题解答</option>
+        <option value="unknown" disabled={view.help.level !== "none"}>尚未确认</option>
+      </select>
+    </label>}
     {view.step.kind !== "photo_practice" || primary.kind !== "none" ? <footer className="sticky bottom-0 flex flex-wrap items-center justify-between gap-3 border-t border-line bg-bg/95 px-4 py-3 backdrop-blur">
       {helpAllowed ? <button ref={helpButton} type="button" className={ui.quiet} aria-expanded={helpOpen} aria-controls={helpId}
         onClick={() => setHelpOpen(value => !value)}>{view.help.hints.length ? `提示 · 已看 ${view.help.hints.length}` : "提示"}</button> : <span />}
@@ -138,7 +151,10 @@ export function StudySessionShell({ view, pending = false, error = "", content, 
 }
 
 /** State owner. It only talks to the port; every API detail lives in the adapter. */
-export function StudySession({ port }: { port: StudySessionPort }) {
+export function StudySession({ port, onViewChange }: {
+  port: StudySessionPort;
+  onViewChange?: (view: StudySessionView | null, pending: boolean) => void;
+}) {
   const [view, setView] = useState<StudySessionView | null>(null);
   const [history, setHistory] = useState<ConversationEntry[]>([]);
   const [pending, setPending] = useState(false);
@@ -174,6 +190,7 @@ export function StudySession({ port }: { port: StudySessionPort }) {
     void run(port.load);
     return () => { generation.current++; };
   }, [port]);
+  useEffect(() => { onViewChange?.(view, pending); }, [onViewChange, view, pending]);
   if (!view) return <section className="space-y-3 p-5" aria-label="学习会话">
     <p role="status" className="text-sm text-text-2">正在准备这一步…</p>
     {error ? <><p role="alert" className="text-sm text-danger">{error}</p><button type="button" className={ui.secondary} disabled={pending} onClick={() => void run(port.load)}>重新读取</button></> : null}
@@ -195,5 +212,6 @@ export function StudySession({ port }: { port: StudySessionPort }) {
     onHelp={() => void run(port.help)} onPause={() => void run(port.pause)} onReload={() => void run(port.load)}
     onRedo={port.redo ? () => void run(port.redo!) : undefined}
     onEdit={change => sync(() => port.edit(change))} onChoosePhoto={file => void run(() => port.choosePhoto(file))} onRemovePhoto={() => sync(port.removePhoto)}
+    onAssistance={port.setAssistance ? value => sync(() => port.setAssistance!(value)) : undefined}
     onConfidence={port.setConfidence ? value => sync(() => port.setConfidence!(value)) : undefined} />;
 }

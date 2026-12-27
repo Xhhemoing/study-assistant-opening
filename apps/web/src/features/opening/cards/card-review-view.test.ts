@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { GradeReviewResponse, ReviewGrade, ReviewQueueItem } from "@aistudy/contracts";
+import type { ReviewGrade, ReviewQueueItem } from "@aistudy/contracts";
 
 const scenario = vi.hoisted(() => ({ items: [] as ReviewQueueItem[], grading: false, onGrade: undefined as ((grade: ReviewGrade) => void) | undefined }));
 
@@ -66,23 +66,18 @@ it("disables queue reload while a grade is being saved", () => {
   expect(html).toMatch(/<button[^>]*disabled=""[^>]*aria-label="重新读取"|<button[^>]*aria-label="重新读取"[^>]*disabled=""/);
 });
 
-it("does not submit a second grade when shortcuts fire before React updates the saving state", async () => {
+it("does not submit any grade when multiple shortcuts fire without a confirmation", async () => {
   scenario.items = [item("a")];
-  let reject!: (reason: Error) => void;
-  const pending = new Promise<GradeReviewResponse>((_resolve, rejectPromise) => { reject = rejectPromise; });
   const client = createOpeningCardsClient();
-  client.grade = vi.fn(() => pending);
+  client.grade = vi.fn();
   renderToStaticMarkup(createElement(CardReviewView, { client }));
-  const first = scenario.onGrade!("again"), second = scenario.onGrade!("good");
-  expect(client.grade).toHaveBeenCalledTimes(1);
-  expect(client.grade).toHaveBeenCalledWith(expect.objectContaining({ cardId: "a", grade: "again" }));
-  reject(new Error("offline"));
-  await Promise.all([first, second]);
+  scenario.onGrade!("again"); scenario.onGrade!("good");
+  expect(client.grade).not.toHaveBeenCalled();
 });
 
 it("offers a direct assistant entry when no cards are due", () => {
   const html = renderToStaticMarkup(createElement(CardReviewView));
-  expect(html).toMatch(/href="\/opening\/assistant"[^>]*>去助理制成卡片<\/a>/);
+  expect(html).toMatch(/href="\/opening\/agent"[^>]*>去助理制成卡片<\/a>/);
 });
 
 it("embeds the existing grading flow with a section heading and a return to the unified review", () => {

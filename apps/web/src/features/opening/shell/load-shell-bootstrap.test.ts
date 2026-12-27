@@ -40,6 +40,12 @@ describe("Opening shell bootstrap", () => {
     expect(mocks.capabilities).toHaveBeenCalledExactlyOnceWith("student-a");
   });
 
+  it("refuses a missing user record before publishing an identity", async () => {
+    mocks.findUser.mockResolvedValueOnce(null);
+    await expect(loadOpeningShellBootstrap()).resolves.toEqual({ kind: "unavailable" });
+    expect(mocks.capabilities).not.toHaveBeenCalled();
+  });
+
   it("leaves the shell unrendered when authentication fails", async () => {
     mocks.authenticate.mockRejectedValue(new ApiError("UNAUTHENTICATED", "Authentication required", 401));
     await expect(loadOpeningShellBootstrap()).resolves.toEqual({ kind: "loggedOut" });

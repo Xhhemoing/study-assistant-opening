@@ -50,6 +50,17 @@ async function submit() {
   await act(async () => { host.querySelector("form")!.requestSubmit(); });
 }
 
+it.each(["login", "register"] as const)("keeps the selected workspace, language and position through %s", async mode => {
+  const returnTo = "/opening/review?tab=retests&lang=en#pending";
+  await visit(mode === "login" ? "register" : "login", { returnTo, lang: "en" });
+  const link = host.querySelector<HTMLAnchorElement>(`a[href^="/${mode}?"]`)!;
+  const params = Object.fromEntries(new URL(link.href).searchParams);
+  expect(params).toEqual({ lang: "en", returnTo });
+  await visit(mode, params);
+  await submit();
+  expect(replace).toHaveBeenCalledExactlyOnceWith(returnTo);
+});
+
 it.each(["login", "register"] as const)("carries the challenge across the switch link, %s success and the return page", async mode => {
   await visit(mode === "login" ? "register" : "login", { ...valid, returnTo: "https://outside.example", extra: "discard" });
   const switchHref = host.querySelector<HTMLAnchorElement>(`a[href^="/${mode}?"]`)!.getAttribute("href")!;
@@ -62,7 +73,7 @@ it.each(["login", "register"] as const)("carries the challenge across the switch
   expect(host.querySelector(`a[href="${expected}"]`)).toBeTruthy();
 
   const result = await PublicTryPage({ searchParams: Promise.resolve(Object.fromEntries(new URL(expected, location.origin).searchParams)) });
-  act(() => root.render(result));
+  await act(async () => root.render(result));
   expect(host.textContent).toContain("AB = AC");
   expect(host.textContent).toContain("你选择了第 2 步");
   expect(host.textContent).toContain("错在第 4 步");

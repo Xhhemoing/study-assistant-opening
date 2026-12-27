@@ -8,10 +8,10 @@ const MIN_CAPTURE_WIDTH = 120;
 const MIN_CAPTURE_HEIGHT = 60;
 const ALLOWED_MIME = new Set(["image/png", "image/jpeg", "image/webp"]);
 const BARE_URL_RE = /^https?:\/\/\S+$/i;
-// Strict spoiler boundary: only explicit bracket tags 【答案/解析】 or line-start/sentence-end colon headers,
+// Strict spoiler boundary: explicit bracket tags 【答案/解析/Answer/Solution】 or line-start/sentence-end colon headers,
 // never matching inline STEM phrases like "DNS 解析：" or multiple-choice stems like "属于正确答案的是".
 const SPOILER_SPLIT_RE =
-  /(?:【(?:标准答案|参考答案|正确答案|答案解析|答案|解析|解答)】|(?:(?:\r?\n)\s*|[。！？!?；;]\s*)(?:标准答案|参考答案|答案解析|解析|解答|答案)\s*[:：])/;
+  /(?:【(?:标准答案|参考答案|正确答案|答案解析|答案|解析|解答|Official\s+Answer|Reference\s+Answer|Answer|Solution|Proof)】|(?:(?:\r?\n)\s*|(?<=[.])[ \t]+|(?<=[。！？!?；;])\s*)(?:标准答案|参考答案|答案解析|解析|解答|答案|(?:Official\s+|Reference\s+|Model\s+)?(?:Answer|Solution|Proof(?:\s+Sketch)?))\s*[:：])/i;
 
 export function inspectCapturedPromptInput(raw: string): {
   kind: "empty" | "url_unsupported" | "spoiler_detected" | "clean";
@@ -217,7 +217,7 @@ export function GlobalCaptureOverlay({
         </div>
 
         <p className="mb-3.5 text-ui-lg text-text-2">
-          只框住题目本身，裁掉旁边的答案、解析和章节名；识别出的字不对可以直接点改，改字不算错。
+          拍下自己的解题步骤，避开参考答案和解析。要换题，请另填题干。
         </p>
 
         <div
@@ -236,6 +236,13 @@ export function GlobalCaptureOverlay({
                   ? "已输入题干预览 · 交卷前隐藏考点"
                   : "内置示例题预览 · 交卷前隐藏考点"}
             </span>
+            <label className="studio-v11-keycap inline-flex min-h-9 cursor-pointer items-center rounded-pill px-3.5 text-ui font-medium text-text hover:text-studio-pine focus-within:outline-2 focus-within:outline-focus-ring">
+              <span>拍照</span>
+              <input type="file" accept="image/*" capture="environment" className="sr-only" onChange={e => {
+                handleFile(e.target.files?.[0]);
+                e.target.value = "";
+              }} />
+            </label>
             <label className="studio-v11-keycap inline-flex min-h-9 cursor-pointer items-center rounded-pill px-3.5 text-ui font-medium text-text hover:text-studio-pine focus-within:outline-2 focus-within:outline-focus-ring">
               <span>选择本地题图</span>
               <input
@@ -337,7 +344,7 @@ export function GlobalCaptureOverlay({
 
         <p className="mb-4 text-ui text-text-2">
           {preview
-            ? "已记录原图指纹：送入做题台后不会拿样稿冒充判分，请对照原图在右侧分步填写后核对。"
+            ? "照片用于核对草稿。请确认上方题干是你正在解的题，识别出的步骤可以修改。"
             : "选择本地题图或输入题干算式后，可在做题台逐行核对首个错步。"}
         </p>
 

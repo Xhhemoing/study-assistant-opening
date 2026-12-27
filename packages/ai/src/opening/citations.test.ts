@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SourceChunk } from "@aistudy/contracts";
-import { renumberInlineCitations, resolveCitations } from "./citations";
+import { renumberInlineCitations, resolveCitations, tutorCitationParagraphs } from "./citations";
+import { tutorCitationsFromMarkdown } from "./tutor-metadata";
 
 const base = (id: string, values: Partial<SourceChunk> = {}): SourceChunk => ({
   id,
@@ -16,6 +17,17 @@ const base = (id: string, values: Partial<SourceChunk> = {}): SourceChunk => ({
 });
 
 describe("opening citations", () => {
+  it("retains the second paragraph after filtering and renumbering streamed citations", () => {
+    const page = base("a", { text: "定义\r\n \r\n射线条件" });
+    const positioned = tutorCitationParagraphs([page], [page], 64);
+    expect(positioned.display.map(c => c.id)).toEqual(["a","a"]);
+    const result = tutorCitationsFromMarkdown("只看条件 [2]", positioned.references);
+    expect(result.text).toBe("只看条件 [1]");
+    expect(positioned.restore(result.citations)).toMatchObject([{chunkId: "a", paragraph: 2}]);
+    const clipped = tutorCitationParagraphs([{...page,text:"射线"}], [page], 64);
+    expect(clipped.display.map(row => row.text)).toEqual(["射线"]);
+    expect(clipped.references[0]?.id).toBe("a");
+  });
   it("soft-filters unknown ids by default and never fabricates rows", () => {
     expect(resolveCitations(["invented"], [])).toEqual([]);
     expect(resolveCitations([], [])).toEqual([]);

@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { BookOpen } from "lucide-react";
 import { ThemeToggleButton } from "../opening/shell/theme-toggle-button";
 import { TransitionLink as Link } from "../opening/v3/motion/view-transition";
 import { getAuthCopy, type AuthLocale } from "./auth-copy";
@@ -8,13 +9,15 @@ export function AuthFrame({
   description,
   titleId,
   children,
+  intro,
   footer,
   tryHref,
   locale = "zh",
   langSwitchHref,
 }: {
   title: string;
-  description: string;
+  description: ReactNode;
+  intro?: ReactNode;
   titleId: string;
   children: ReactNode;
   footer: ReactNode;
@@ -24,15 +27,16 @@ export function AuthFrame({
 }) {
   const copy = getAuthCopy(locale);
   return (
-    <main data-ui="v3" data-skin="frost" data-corner="round" className="app-backdrop flex min-h-dvh flex-col bg-bg text-text">
+    <main className="v19-paper flex min-h-dvh flex-col text-text">
       <header className="v19-bar-top sticky top-0 z-30 shrink-0 reduced-transparency:bg-surface reduced-transparency:backdrop-blur-none">
         <div className="mx-auto flex h-[44px] max-w-[1040px] items-center justify-between gap-2 px-4 sm:px-6">
           <Link
             className="inline-flex min-h-11 items-center gap-1.5 rounded-pill pr-2 text-cap font-semibold text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring md:min-h-8"
-            href="/"
+            href={locale === "en" ? "/?lang=en" : "/"}
+            aria-label={copy.homeAriaLabel}
           >
-            <span className="keycap-ink inline-flex size-6 items-center justify-center rounded-md text-[10px]" aria-hidden="true">AI</span>
-            <span>AIstudy</span>
+            <BookOpen size={23} className="text-studio-pine" aria-hidden />
+            <span className="font-serif text-lg">{locale === "en" ? "AIstudy" : "学页"}</span>
           </Link>
           <div className="flex items-center gap-1.5">
             {langSwitchHref ? (
@@ -52,11 +56,12 @@ export function AuthFrame({
         </div>
       </header>
       <div className="flex flex-1 items-center justify-center px-4 py-10 sm:px-6">
-        <div className="desk-mat w-full max-w-[416px] motion-safe:animate-enter">
-          <section className="desk-sheet w-full p-6 sm:p-7" aria-labelledby={titleId}>
+        <div className={intro ? "grid w-full max-w-[1040px] items-center gap-10 lg:grid-cols-[1fr_1.05fr] lg:gap-14" : "w-full max-w-[416px]"}>
+          {intro}
+          <section className="mx-auto w-full max-w-lg rounded-card border border-line bg-surface p-6 shadow-float sm:p-7" aria-labelledby={titleId}>
             <header className="mb-6">
               <h1 id={titleId} className="font-serif text-2xl font-semibold tracking-tight text-text">{title}</h1>
-              <p className="mt-2 text-sm leading-6 text-text-2">{description}</p>
+              <div className="mt-2 text-sm leading-6 text-text-2">{description}</div>
             </header>
             {children}
             <div className="mt-6 space-y-2 border-t border-line pt-4 text-xs leading-5 text-text-2">

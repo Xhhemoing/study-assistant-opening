@@ -67,9 +67,9 @@ vi.mock("./assistant-session", () => ({ AssistantSession: ({ entry, agent, inter
 vi.mock("./memory-panel", () => ({ MemoryPanel: () => <div data-memory-panel>记忆管理</div> }));
 vi.mock("../planning/review-view", () => ({ ReviewView: () => <div data-review-panel>待确认建议</div> }));
 vi.mock("../planning/assistant-proposal-inbox", () => ({ AssistantProposalInbox: () => <div data-proposal-inbox>对话建议</div> }));
-vi.mock("../super-agent/super-agent-workspace", () => ({ SuperAgentWorkspace: ({ embedded, onStartNewGuardChange }: { embedded?: boolean; onStartNewGuardChange?: (guard: { blocked: boolean; isBlocked: () => boolean; confirm: () => boolean } | null) => void }) => {
+vi.mock("../super-agent/super-agent-workspace", () => ({ SuperAgentWorkspace: ({ onStartNewGuardChange }: { onStartNewGuardChange?: (guard: { blocked: boolean; isBlocked: () => boolean; confirm: () => boolean } | null) => void }) => {
   superGuardHandlers.set("agent", onStartNewGuardChange);
-  return <div data-super-agent={embedded ? "embedded" : "full"}>多步编排</div>;
+  return <div data-super-agent="task">多步编排</div>;
 } }));
 vi.mock("../imports-text/external-ai-capture-card", () => ({ ExternalAiCaptureCard: () => <div data-import-panel>外部讲解</div> }));
 import { assistantEntry } from "./assistant-entry";
@@ -109,12 +109,12 @@ const button = (label: string) => Array.from(host.querySelectorAll("button")).fi
 it("switches the unified workspace mode and syncs the URL without a second chat composer", async () => {
   window.history.replaceState({}, "", "/opening/agent");
   await act(async () => root.render(<AgentWorkspace />));
-  const superButton = button("多步编排")!;
+  const superButton = button("派任务")!;
   await act(async () => superButton.click());
   expect(new URLSearchParams(window.location.search).get("mode")).toBe("super");
-  expect(host.querySelector("[data-super-agent=embedded]")).not.toBeNull();
+  expect(host.querySelectorAll("[data-super-agent=task]")).toHaveLength(1);
   expect(host.querySelectorAll("textarea")).toHaveLength(0);
-  const chatButton = button("对话深挖")!;
+  const chatButton = button("对话")!;
   await act(async () => chatButton.click());
   expect(new URLSearchParams(window.location.search).has("mode")).toBe(false);
   expect(host.querySelector("[data-ordinary]")).not.toBeNull();
@@ -123,11 +123,11 @@ it("switches the unified workspace mode and syncs the URL without a second chat 
 it("preserves the Super-Agent guard across companion unmount and confirms before returning to chat", async () => {
   window.history.replaceState({}, "", "/opening/agent");
   await act(async () => root.render(<ConversationCompanionProvider><AgentWorkspace /></ConversationCompanionProvider>));
-  await act(async () => button("多步编排")!.click());
+  await act(async () => button("派任务")!.click());
   const confirm = vi.fn(() => true);
   const guard = { blocked: false, isBlocked: () => false, confirm };
   await act(async () => superGuardHandlers.get("agent")?.(guard));
-  await act(async () => button("对话深挖")!.click());
+  await act(async () => button("对话")!.click());
   expect(confirm).toHaveBeenCalledOnce();
   expect(new URLSearchParams(window.location.search).get("mode")).toBeNull();
 });
@@ -135,7 +135,7 @@ it("preserves the Super-Agent guard across companion unmount and confirms before
 it("clears both mode and run when returning to chat", async () => {
   window.history.replaceState({}, "", `/opening/agent?mode=super&run=${idA}`);
   await act(async () => root.render(<AgentWorkspace initialMode="super" initialRunId={idA} />));
-  await act(async () => button("对话深挖")!.click());
+  await act(async () => button("对话")!.click());
   const params = new URLSearchParams(window.location.search);
   expect(params.has("mode")).toBe(false);
   expect(params.has("run")).toBe(false);

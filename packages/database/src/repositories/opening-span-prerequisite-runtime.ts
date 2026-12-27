@@ -26,8 +26,8 @@ export const prerequisiteIdentity = (r: CourseRequirement): SpanRepairRequiremen
   ({ id: r.id, revision: r.revision, stableSkillId: r.stableSkillId, requirementKey: r.requirementKey });
 
 /** Latest original submission time wins, not regrade time or a search for an older incorrect head. */
-async function qualify(db: Db, scope: Scope, courseId: string, target: CourseRequirement, prerequisite: CourseRequirement) {
-  const requirements = await readCourseRequirements(db, scope, courseId);
+async function qualify(db: Db, scope: Scope, courseId: string, target: CourseRequirement, prerequisite: CourseRequirement,
+  requirements: CourseRequirement[]) {
   const materials = await readCourseRouteMaterials(db, scope, courseId);
   const chunks = await readCourseRouteSourceChunks(db, scope, courseId);
   const rows = await db`SELECT a.*,v.evaluation_spec,v.stem_snapshot AS item_stem_snapshot,o.id AS head_id
@@ -79,7 +79,7 @@ export async function createOpeningSpanPrerequisiteInTx(tx: TransactionSql, scop
   const qualified: Array<{ result: Awaited<ReturnType<typeof qualify>>; prerequisite: CourseRequirement }> = [];
   const excludedWeak: SpanRepairRequirementIdentity[] = [];
   for (const prerequisite of direct) {
-    const result = await qualify(tx, scope, input.courseId, input.target, prerequisite);
+    const result = await qualify(tx, scope, input.courseId, input.target, prerequisite, requirements);
     if (result.qualification.status === "verified_weak") qualified.push({ result, prerequisite });
     else if (result.qualification.status === "unknown" && result.qualification.reasonCode === "prerequisite_not_verified_weak") excludedWeak.push(prerequisiteIdentity(prerequisite));
   }
@@ -188,7 +188,7 @@ export async function readOpeningSpanPrerequisiteRepair(db: Db, scope: Scope, ac
   const requirements = await readCourseRequirements(db, scope, q.courseId);
   const target = requirements.find(r => r.id === q.targetRequirement.id), prerequisite = requirements.find(r => r.id === q.prerequisiteRequirement.id);
   if (!target || !prerequisite) throw prerequisiteConflict("SPAN_PREREQUISITE_RELATION_CHANGED");
-  const original = await qualify(db, scope, q.courseId, target, prerequisite);
+  const original = await qualify(db, scope, q.courseId, target, prerequisite, requirements);
   if (!isDeepStrictEqual(original.qualification, q)) throw prerequisiteConflict("SPAN_PREREQUISITE_EVIDENCE_CHANGED");
   const problem = original.row && parseOpeningSpanExercise(original.row.evaluation_spec);
   const evaluation = original.evidence?.observation.serverEvaluation;

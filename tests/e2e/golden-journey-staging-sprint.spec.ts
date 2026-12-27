@@ -215,6 +215,8 @@ test.describe("Golden Journey 2: card staging inbox budget and course sprint lif
       ).toBeVisible();
 
       await page.goto(`/opening/courses/${courseId}?tab=materials`);
+      const settings = page.locator("summary").filter({ hasText: /^课程设置$/ });
+      await settings.click();
       await expect(page.getByRole("heading", { name: "课程设置", exact: true })).toBeVisible();
 
       await page.locator("summary").filter({ hasText: "长期目标状态与维护" }).click();
@@ -243,6 +245,7 @@ test.describe("Golden Journey 2: card staging inbox budget and course sprint lif
       await expect(page.getByText(/当前：定期维护。/)).toBeVisible();
 
       await page.reload();
+      await settings.click();
       await page.locator("summary").filter({ hasText: "长期目标状态与维护" }).click();
       await expect(page.getByText(/当前：定期维护。/)).toBeVisible();
       expect(pageErrors).toEqual([]);

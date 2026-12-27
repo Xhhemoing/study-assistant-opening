@@ -1,7 +1,6 @@
-/** Notes live under the legacy workspace library or inside the Opening shell. */
-export type LibraryBasePath = "/library" | "/opening/library";
-
-export const DEFAULT_LIBRARY_BASE_PATH: LibraryBasePath = "/library";
+/** The retired /library URL is handled by middleware before the editor mounts. */
+export const DEFAULT_LIBRARY_BASE_PATH = "/opening/library";
+export type LibraryBasePath = typeof DEFAULT_LIBRARY_BASE_PATH;
 
 export function libraryNotePath(basePath: LibraryBasePath, documentId: string): string {
   return `${basePath}/${encodeURIComponent(documentId)}`;

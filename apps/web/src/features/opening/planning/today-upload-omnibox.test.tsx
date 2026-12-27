@@ -4,16 +4,15 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  openAssistantDrawer: vi.fn(),
   uploadAttachment: vi.fn(),
   dispatchRun: vi.fn(),
 }));
-vi.mock("../assistant/assistant-entry", () => ({ openAssistantDrawer: mocks.openAssistantDrawer }));
 vi.mock("../super-agent/api", () => ({
   createSuperAgentApi: () => ({ uploadAttachment: mocks.uploadAttachment, dispatchRun: mocks.dispatchRun }),
 }));
 
 import { TodayAskBar } from "./today-dashboard";
+import { consumeAgentIntake } from "../assistant/agent-intake";
 
 let host: HTMLDivElement;
 let root: Root;
@@ -21,7 +20,7 @@ const assign = vi.fn();
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  mocks.openAssistantDrawer.mockReset();
+  sessionStorage.clear();
   mocks.uploadAttachment.mockReset().mockResolvedValue({ id: "src-1" });
   mocks.dispatchRun.mockReset().mockResolvedValue({ run: { id: "run-1" } });
   assign.mockReset();
@@ -48,8 +47,30 @@ describe("TodayAskBar unified upload-to-analysis omnibox", () => {
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
     await act(async () => { host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
-    expect(mocks.openAssistantDrawer).toHaveBeenCalledWith("/opening/assistant", "解释中值定理");
+    expect(assign).toHaveBeenCalledOnce();
+    const url = new URL(assign.mock.calls[0]![0], "https://study.invalid");
+    expect(url.pathname).toBe("/opening/agent");
+    expect(decodeURIComponent(url.search)).not.toContain("中值定理");
+    const id = url.searchParams.get("intake")!;
+    expect(consumeAgentIntake(id)?.text).toBe("解释中值定理");
+    expect(consumeAgentIntake(id)).toBeNull();
     expect(mocks.uploadAttachment).not.toHaveBeenCalled();
+  });
+
+  it("keeps the question when the browser cannot save it for navigation", async () => {
+    await act(async () => root.render(createElement(TodayAskBar)));
+    const input = host.querySelector<HTMLInputElement>('input[aria-label="向 AI 提问"]')!;
+    const blocked = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("quota"); });
+    try {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "我还在算坐标");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await act(async () => host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+      expect(assign).not.toHaveBeenCalled();
+      expect(input.value).toBe("我还在算坐标");
+      expect(host.textContent).toContain("复制");
+    } finally { blocked.mockRestore(); }
   });
 
   it("uploads valid file and dispatches agent run on drop/pick", async () => {

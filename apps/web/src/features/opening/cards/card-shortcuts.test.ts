@@ -364,6 +364,8 @@ describe("card review graded tracking and J/K navigation (P1-1)", () => {
       await act(async () => {
         window.dispatchEvent(new KeyboardEvent("keydown", { key: "3", bubbles: true, cancelable: true }));
       });
+      expect(grade).toHaveBeenCalledTimes(0);
+      await act(async () => host.querySelector<HTMLButtonElement>("[data-primary-action]")!.click());
       expect(grade).toHaveBeenCalledTimes(1);
       expect(grade).toHaveBeenCalledWith(expect.objectContaining({ cardId: "card-2", grade: "good" }));
       expect(host.textContent).not.toContain("这组记忆卡片已经处理完毕");
@@ -389,6 +391,8 @@ describe("card review graded tracking and J/K navigation (P1-1)", () => {
       await act(async () => {
         window.dispatchEvent(new KeyboardEvent("keydown", { key: "4", bubbles: true, cancelable: true }));
       });
+      expect(grade).toHaveBeenCalledTimes(1);
+      await act(async () => host.querySelector<HTMLButtonElement>("[data-primary-action]")!.click());
       expect(grade).toHaveBeenCalledTimes(2);
       expect(grade).toHaveBeenLastCalledWith(expect.objectContaining({ cardId: "card-1", grade: "easy" }));
       expect(host.textContent).toContain("这组记忆卡片已经处理完毕");

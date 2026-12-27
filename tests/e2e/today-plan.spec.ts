@@ -16,7 +16,11 @@ async function register(context: BrowserContext, label: string) {
 
 async function expectUnifiedStudioTodaySurface(page: import("@playwright/test").Page) {
   await expect(page.getByTestId("opening-studio-frame")).toBeVisible();
-  await expect(page.getByTestId("today-practice-entry")).toBeVisible();
+  await expect(page.getByRole("region", { name: "练习与课程", exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "练习与课程", exact: true }).getByRole("link", { name: "直接贴题试练" }))
+    .toHaveAttribute("href", "/opening/practice?import=1");
+  await expect(page.getByRole("region", { name: "练习与课程", exact: true }).getByRole("link", { name: "添加第一门课" }))
+    .toHaveAttribute("href", "/opening/courses/new");
   const agentLink = page.getByTestId("topbar-agent-link");
   await expect(agentLink).toBeVisible();
   await expect(agentLink).toHaveAttribute("href", "/opening/agent");

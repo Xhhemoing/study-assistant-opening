@@ -18,9 +18,15 @@ export function computeObjectiveExamScore12(finding: LF1Finding): {
   rootCauseNote: string;
 } {
   if (finding.kind === "valid") {
+    if (finding.mark === "○") {
+      return {
+        actualScore: 12,
+        rootCauseNote: "这次用了辅助。48 小时后换一道题，独立做对再记 ●。",
+      };
+    }
     return {
       actualScore: 12,
-      rootCauseNote: "全链等式与终值均闭合，考场可稳拿满分。",
+      rootCauseNote: "这次独立做对了，推导和结果都通过了核对。",
     };
   }
   if (finding.kind === "first-error") {
@@ -28,7 +34,7 @@ export function computeObjectiveExamScore12(finding: LF1Finding): {
     const actualScore = step <= 1 ? 2 : step === 2 ? 4 : 6;
     return {
       actualScore,
-      rootCauseNote: `唯一根因断在第 ${step} 步（后续步骤属连带推导，思路无误不重复扣分；本题记 ○ 并排入 48 小时同族变式盲测）。`,
+      rootCauseNote: `第 ${step} 步最先出错。先从这里改起，48 小时后换题再试。`,
     };
   }
   return {
@@ -44,13 +50,13 @@ export function buildContrastShareCopy(input: {
   const origin = typeof window !== "undefined" ? window.location.origin : "";
   if (input.finding && (input.finding.kind === "first-error" || input.finding.kind === "valid")) {
     const { actualScore } = computeObjectiveExamScore12(input.finding);
-    const stepNote = input.finding.kind === "first-error"
-      ? `死因竟在第 ${input.finding.firstStepNumber} 步（后面全白算）`
-      : "全链一步没漏拿满 12 分";
-    if (input.estimatedScore === null) {
-      return `刚在 AIstudy 测了一道高数/408 闭卷推导：无答案盲认+符号判分客观实得 ${actualScore}/12 分，${stepNote}。免登录 2 分钟排雷：${origin}/try?ref=share_contrast`;
-    }
-    return `刚在 AIstudy 测了一道高数/408 闭卷推导：上考场前我自评能拿 ${input.estimatedScore}/12 分，无答案盲认+符号判分实得 ${actualScore}/12 分，${stepNote}。免登录 2 分钟排雷：${origin}/try?ref=share_contrast`;
+    const estimate = input.estimatedScore === null ? "" : `答题前我估了 ${input.estimatedScore}/12 分。`;
+    const outcome = input.finding.kind === "first-error"
+      ? `第 ${input.finding.firstStepNumber} 步最先出错，练习估分 ${actualScore}/12。`
+      : input.finding.mark === "○"
+        ? "这次借助提示做完了，48 小时后再换题独立试一次。"
+        : `这次独立做对了，练习得分 ${actualScore}/12。`;
+    return `刚在学页做了一道推导题。${estimate}${outcome} ${origin}/try?ref=share_contrast`;
   }
   return `高数与 408 最怕看懂答案假学会，免登录 2 分钟闯 3 道必挂错步题：${origin}/try?ref=share_contrast`;
 }
@@ -118,16 +124,18 @@ export function ExamConfidenceContrastCard({
   }
   const { actualScore, rootCauseNote } = computeObjectiveExamScore12(finding);
   const hasEst = estimatedScore !== null;
+  const isAssistedValid = finding.kind === "valid" && finding.mark === "○";
   const gap = hasEst ? estimatedScore - actualScore : 0;
+  const scoreLabel = finding.kind === "first-error" ? "练习估分" : "本次练习";
 
   function handleBuildPoster() {
     const png = buildWechatPosterPngDataUrl({
       brandTitle: "AIstudy · 考场把握度体检单",
-      subjectLabel: "无答案盲认 · 确定性判分",
-      headline: hasEst
-        ? `考场自评 ${estimatedScore}/12 分 → 客观实判 ${actualScore}/12 分`
-        : `闭卷客观实判 ${actualScore} / 12 分`,
-      scoreBadge: `${actualScore}/12 分`,
+      subjectLabel: "推导练习",
+      headline: isAssistedValid
+        ? "受助推导走通，待独立复测"
+        : `${hasEst ? `自评 ${estimatedScore}/12 分 → ` : ""}${scoreLabel} ${actualScore}/12 分`,
+      scoreBadge: isAssistedValid ? "○ 待复测" : `${scoreLabel} ${actualScore}/12 分`,
       trapLines: [rootCauseNote],
       ruleLines: ["受助通关记空心环 ○ · 48 小时换参变式独立过关盖实心章 ●"],
       footerCta: "微信打开 /try · 免登录 2 分钟测期末与考研推导盲区",
@@ -142,19 +150,23 @@ export function ExamConfidenceContrastCard({
       className="mt-2.5 rounded-ctl border border-line-strong bg-surface px-3.5 py-2.5 text-cap"
     >
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        {hasEst ? (
+        {isAssistedValid ? (
           <p className="font-semibold text-text">
-            考场把握度反差体检单：自评预估{" "}
-            <span className="font-mono">{estimatedScore} / 12</span> 分 → 考场实判{" "}
+            {hasEst && `自评 ${estimatedScore} / 12 分 · `}受助推导走通 ○，暂不评闭卷分数
+          </p>
+        ) : hasEst ? (
+          <p className="font-semibold text-text">
+            自评 <span className="font-mono">{estimatedScore} / 12</span> 分 → {scoreLabel}{" "}
             <span className={`font-mono ${actualScore < estimatedScore ? "text-vermilion" : "text-verified"}`}>
               {actualScore} / 12
             </span>{" "}
             分
-            {gap >= 4 ? `（高估 ${gap} 分 · 典型假会暗坑）` : gap <= 0 ? "（把握极准）" : ""}
+            {gap > 0 ? `（高估 ${gap} 分）` : gap < 0 ? `（低估 ${-gap} 分）` : "（与自评一致）"}
           </p>
         ) : (
           <p className="font-semibold text-text">
-            考场闭卷客观实判：<span className="font-mono">{actualScore} / 12</span> 分
+            {scoreLabel}{" "}
+            <span className="font-mono">{actualScore} / 12</span> 分
             <span className="ml-1.5 font-normal text-text-2">（下次交卷前先点上方预估分，可解锁假会反差诊断）</span>
           </p>
         )}

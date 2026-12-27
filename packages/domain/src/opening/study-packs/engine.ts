@@ -6,6 +6,12 @@ import type {
   StudyPackUnit,
   StudyPackWitness,
 } from "@aistudy/contracts";
+import {
+  normalizeLatexExpr,
+  parseScalarExpr,
+  verifyScalarEquivalence,
+} from "../../symbolic-equivalence";
+import { hasAmbiguousNumberJoin } from "../math1-exam-verifier";
 
 export type LearnerRouteMode =
   | "fast_skip"
@@ -112,10 +118,14 @@ const CRAM_LADDER: ReadonlyArray<{
   { stage: "variant_21d", days: 7 },
 ];
 
-export function normalizeMathExpr(raw: string): string {
+const KNOWN_FUNC_PAREN_RE =
+  /\b(sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|sinh|cosh|tanh|sqrt|abs|ln|log|exp|det|tr|inv)(?=\s*\()/gi;
+
+export function normalizeCaseAwareMathTarget(raw: string): string {
+  if (hasAmbiguousNumberJoin(raw)) return "";
   return raw
     .trim()
-    .toLowerCase()
+    .replace(KNOWN_FUNC_PAREN_RE, (fn) => fn.toLowerCase())
     .replaceAll("−", "-")
     .replaceAll("–", "-")
     .replaceAll("·", "*")
@@ -131,10 +141,75 @@ export function normalizeMathExpr(raw: string): string {
     .replace(/^\+/, "");
 }
 
+export function normalizeMathExpr(raw: string): string {
+  return normalizeCaseAwareMathTarget(raw).toLowerCase();
+}
+
+function stripKnownMathCommands(raw: string): string {
+  return raw
+    .replace(KNOWN_FUNC_PAREN_RE, "")
+    .replace(/\\[A-Za-z]+|\b(?:sin|cos|tan|sec|csc|cot|arcsin|arccos|arctan|sinh|cosh|tanh|sqrt|abs|ln|log|exp|det|tr|inv|pi|oo)\b/gi, "");
+}
+
+function hasDistinctUppercaseIdentifiers(raw: string): boolean {
+  return /[A-Z]/.test(stripKnownMathCommands(raw));
+}
+
+export function areScalarMathExpressionsEquivalent(submitted: string, expected: string): boolean {
+  const sCase = normalizeCaseAwareMathTarget(submitted);
+  const eCase = normalizeCaseAwareMathTarget(expected);
+  if (!sCase || !eCase) return false;
+  if (sCase.includes("=") !== eCase.includes("=")) return false;
+  if (eCase.includes("=")) {
+    return hasDistinctUppercaseIdentifiers(eCase)
+      ? sCase === eCase
+      : !hasDistinctUppercaseIdentifiers(sCase) && sCase.toLowerCase() === eCase.toLowerCase();
+  }
+  if (hasDistinctUppercaseIdentifiers(eCase)) {
+    return sCase === eCase;
+  }
+  if (hasDistinctUppercaseIdentifiers(sCase)) {
+    return false;
+  }
+  if (sCase.toLowerCase() === eCase.toLowerCase()) return true;
+
+  const prep = (expr: string) => {
+    const pre = expr
+      .trim()
+      .replace(KNOWN_FUNC_PAREN_RE, (fn) => fn.toLowerCase())
+      .replaceAll("−", "-")
+      .replaceAll("–", "-")
+      .replaceAll("·", "*")
+      .replaceAll("×", "*")
+      .replaceAll("÷", "/")
+      .replaceAll("²", "^2")
+      .replaceAll("³", "^3")
+      .replaceAll("⁴", "^4")
+      .replaceAll("**", "^");
+    return normalizeLatexExpr(pre) ?? pre;
+  };
+  try {
+    const normSub = prep(submitted);
+    const normExp = prep(expected);
+    const vars = new Set<string>([
+      ...[...stripKnownMathCommands(normSub).matchAll(/[a-z]/g)].map((m) => m[0]),
+      ...[...stripKnownMathCommands(normExp).matchAll(/[a-z]/g)].map((m) => m[0]),
+    ]);
+    if (vars.size > 1) return false;
+    const variable = vars.values().next().value ?? "x";
+    const astSub = parseScalarExpr(normSub);
+    const astExp = parseScalarExpr(normExp);
+    if (!astSub || !astExp) return false;
+    return verifyScalarEquivalence(astSub, astExp, { variable }).status === "equivalent";
+  } catch {
+    return false;
+  }
+}
+
 function matchesAcceptedExpr(submitted: string, accepted: readonly string[], numericTarget?: number | null): boolean {
   const norm = normalizeMathExpr(submitted);
   if (!norm) return false;
-  if (accepted.some((a) => normalizeMathExpr(a) === norm)) return true;
+  if (accepted.some((a) => areScalarMathExpressionsEquivalent(submitted, a))) return true;
   if (numericTarget !== undefined && numericTarget !== null) {
     // Support pure rational or decimal equivalence like "0.5" <-> "1/2"
     const fracMatch = /^([+-]?\d+)\/([+-]?\d+)$/.exec(norm);
@@ -335,7 +410,9 @@ export function evaluatePackAttempt(pack: StudyPackIR, input: PackAttemptInput):
         input.submittedExpr &&
           matchesAcceptedExpr(input.submittedExpr, sealed.acceptedExprs ?? [], sealed.numericValue),
       );
-      if (!bodyCorrect) {
+      if (hasAmbiguousNumberJoin(input.submittedExpr ?? "")) {
+        failureFeedback = "请在相邻的数之间写明运算符，带分数可以写成整数加分数。";
+      } else if (!bodyCorrect) {
         const unit = findStudyPackUnit(pack, item.unitId);
         diagnosedMisconceptionId = unit?.misconceptionIds[0] ?? null;
         failureFeedback = `提交表达式与标准值 ${sealed.canonicalDisplay} 不等价，请核对符号、阶数与外层常数因子。`;

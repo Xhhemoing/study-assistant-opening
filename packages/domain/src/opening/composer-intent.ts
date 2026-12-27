@@ -19,6 +19,20 @@ function requestText(text: string): string {
     .replace(/^\s*>.*$/gm, " ").trim();
 }
 
+/** Ignore app-provided context and quotations when reading turn-level instructions. */
+export function tutorRequestText(message: string): string {
+  const text = composerMessageText(message);
+  const divider = "\n\n我的问题：";
+  const split = text.startsWith("学习材料：\n") ? text.lastIndexOf(divider) : -1;
+  return requestText(split < 0 ? text : text.slice(split + divider.length));
+}
+
+export function requestsOneTutorQuestion(message: string): boolean {
+  return tutorRequestText(message).split(/[，,。！？?!;；\n]/u).some(clause =>
+    !/(?:不要|别|不用|不必|不想|不是|不需要|不许|无需|禁止)\s*(?:你)?\s*(?:只|先)/u.test(clause)
+    && /(?:只|先)(?:追问|反问|问|提示|引导)(?:我)?(?:一|1)(?:步|句|(?:个|道)(?:引导|启发)?性?问题)/u.test(clause));
+}
+
 function requestClauses(text: string): string[] {
   return text.split(/[，,。.!！?？;；\n]/u).map(clause => clause.trim()
     .replace(/^(?:(?:请|麻烦|先|能否|能不能|可不可以|可以|帮我|替我|为我|我想|我要|我需要)\s*)+/u, "")

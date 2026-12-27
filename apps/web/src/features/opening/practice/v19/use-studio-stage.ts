@@ -13,6 +13,7 @@ import {
 } from "./stage-types";
 
 export type UseStudioStageInput = {
+  suspended?: boolean;
   initialFocalNodeId: string;
   initialZoom: number;
   initialShutter: StageShutter;
@@ -29,6 +30,7 @@ export type UseStudioStageInput = {
  * Shift+H Gravity Anchor, `stageRev` user-priority fence, and the 5-level Escape stack.
  */
 export function useStudioStage({
+  suspended = false,
   initialFocalNodeId,
   initialZoom,
   initialShutter,
@@ -134,6 +136,7 @@ export function useStudioStage({
 
   // Escape Stack (ALWAYS bumps stageRev on split/closed-book exit!) + Shift+H Gravity Return
   useEffect(() => {
+    if (suspended) return;
     function onKeyDown(e: KeyboardEvent) {
       if (e.shiftKey && (e.key === "H" || e.key === "h") && missionAnchorNodeId && shutter.mode === "OPEN") {
         const tag = (e.target as HTMLElement | null)?.tagName;
@@ -166,6 +169,7 @@ export function useStudioStage({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    suspended,
     missionAnchorNodeId,
     shutter.mode,
     onDismissOverlays,

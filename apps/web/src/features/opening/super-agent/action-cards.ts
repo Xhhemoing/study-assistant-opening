@@ -1,12 +1,13 @@
 import type { TeachingActivity } from "@aistudy/contracts";
+import { localDateKey } from "../planning/today-view";
 import { finishedTodayActivity } from "../planning/today-finished";
 import {
   currentTodayCourse,
-  hasNoTodayCourses,
   type TodayCourse,
   type TodayResumeState,
 } from "../planning/today-read";
 import {
+  isTeachingActivityPlaceholder,
   pickCurrentTeachingActivity,
   resolveWritingActivityTarget,
   todayActivityCtaLabel,
@@ -55,6 +56,35 @@ export function todaySessionHref(next: { href: string; label: string }): string 
   })}`;
 }
 
+export function todayStudyLinks(
+  state: TodayResumeState, currentActivity: TeachingActivity | undefined | null,
+  activities: readonly TeachingActivity[], timeZone?: string, now?: Date,
+) {
+  const primaryCourse = currentTodayCourse(state, currentActivity);
+  const writingTarget = resolveWritingActivityTarget(currentActivity);
+  const finishedToday =
+    !currentActivity && primaryCourse && !state.continueItem
+      ? finishedTodayActivity(activities.filter(row => !isTeachingActivityPlaceholder(row)), primaryCourse.id, timeZone, now)
+      : null;
+
+  const courseStudyHref = primaryCourse
+    ? `/opening/courses/${encodeURIComponent(primaryCourse.id)}/study${
+        finishedToday ? `?after=${encodeURIComponent(finishedToday.id)}` : ""
+      }`
+    : "";
+  const activityHref = currentActivity?.courseId
+    ? `/opening/courses/${encodeURIComponent(currentActivity.courseId)}/study?activity=${encodeURIComponent(currentActivity.id)}`
+    : "";
+  const sessionStudy =
+    !writingTarget && currentActivity?.courseId
+      ? { href: activityHref, label: currentActivity.intentSummary }
+      : !writingTarget && !currentActivity && primaryCourse
+        ? { href: courseStudyHref, label: primaryCourse.title }
+        : null;
+  const sessionHref = sessionStudy ? todaySessionHref(sessionStudy) : null;
+  return { finishedToday, courseStudyHref, activityHref, sessionHref };
+}
+
 function estimateDailyMinutes(course: TodayCourse): number | undefined {
   if (!course.weeklyMinutes || course.weeklyMinutes <= 0) return undefined;
   return Math.min(60, Math.max(15, Math.round(course.weeklyMinutes / 7)));
@@ -80,7 +110,8 @@ export function deriveTodayActionCards(
 
   const activities = options.activities ?? [];
   const limit = options.maxCards ?? MAX_ACTION_CARDS;
-  const nowMs = (options.now ?? new Date()).getTime();
+  const now = options.now ?? new Date();
+  const nowMs = now.getTime();
   const dueRetests = (options.dueRetests ?? [])
     .filter((item) => item.dueAtMs <= nowMs)
     .sort((a, b) => a.dueAtMs - b.dueAtMs || a.id.localeCompare(b.id));
@@ -89,33 +120,14 @@ export function deriveTodayActionCards(
     remMin !== undefined && remMin > 0 && remMin <= 8 && (options.redundantVerifiedCount ?? 0) > 0;
   const currentActivity = pickCurrentTeachingActivity(activities);
   const writingTarget = resolveWritingActivityTarget(currentActivity);
-  if (hasNoTodayCourses(state) && !currentActivity && dueRetests.length === 0) return [];
 
   const cards: TodayActionCard[] = [];
   const activeCourses = state.courses?.status === "ready"
     ? state.courses.items.filter(course => !course.archivedAt)
     : [];
   const primaryCourse = currentTodayCourse(state, currentActivity);
-  const finishedToday =
-    !currentActivity && primaryCourse && !state.continueItem
-      ? finishedTodayActivity(activities, primaryCourse.id, options.timeZone, options.now)
-      : null;
-
-  const courseStudyHref = primaryCourse
-    ? `/opening/courses/${encodeURIComponent(primaryCourse.id)}/study${
-        finishedToday ? `?after=${encodeURIComponent(finishedToday.id)}` : ""
-      }`
-    : "";
-  const activityHref = currentActivity?.courseId
-    ? `/opening/courses/${encodeURIComponent(currentActivity.courseId)}/study?activity=${encodeURIComponent(currentActivity.id)}`
-    : "";
-  const sessionStudy =
-    !writingTarget && currentActivity?.courseId
-      ? { href: activityHref, label: currentActivity.intentSummary }
-      : !writingTarget && !currentActivity && primaryCourse
-        ? { href: courseStudyHref, label: primaryCourse.title }
-        : null;
-  const sessionHref = sessionStudy ? todaySessionHref(sessionStudy) : null;
+  const { finishedToday, courseStudyHref, activityHref, sessionHref } =
+    todayStudyLinks(state, currentActivity, activities, options.timeZone, now);
   const useSessionPrimary = Boolean(dueCardCount > 0 && sessionHref && !tightSkip);
 
   if (writingTarget) {
@@ -183,7 +195,7 @@ export function deriveTodayActionCards(
       kind: "conversation",
       title: state.continueItem.title,
       ctaLabel: "开始学习",
-      href: `/opening/assistant?conversation=${encodeURIComponent(state.continueItem.conversationId)}`,
+      href: `/opening/agent?conversation=${encodeURIComponent(state.continueItem.conversationId)}`,
       meta: state.continueItem.currentPage
         ? `读到第 ${state.continueItem.currentPage} 页`
         : undefined,
@@ -230,10 +242,10 @@ export function deriveTodayActionCards(
       kind: "review",
       title: "到期复习",
       ctaLabel: "去复习",
-      href: sessionHref ?? "/opening/review",
+      href: "/opening/review?tab=cards",
       meta: `${dueCardCount} 张卡片待复习`,
       minutes: Math.max(5, Math.min(25, Math.ceil(dueCardCount * 1.5))),
-      isSession: Boolean(sessionHref),
+      isSession: false,
     });
   }
 
@@ -243,14 +255,18 @@ export function deriveTodayActionCards(
       kind: "suggestions",
       title: "待确认建议",
       ctaLabel: "查看建议",
-      href: state.pendingReviews?.href ?? "/opening/suggestions",
+      href: state.pendingReviews?.href ?? "/opening/agent?panel=suggestions",
       meta: `${state.pendingReviews!.count} 项等待决定`,
     });
   }
 
   const primaryCourseId = primaryCourse?.id ?? currentActivity?.courseId ?? null;
   const remainingCourses = activeCourses.filter(course => course.id !== primaryCourseId);
-  const sprintCourse = remainingCourses.find(course => Boolean(course.targetDate));
+  const today = localDateKey(now, options.timeZone);
+  const sprintCourse = activeCourses
+    .filter((course): course is TodayCourse & { targetDate: string } =>
+      course.learningMode === "exam" && !!course.targetDate && course.targetDate >= today)
+    .sort((left, right) => left.targetDate.localeCompare(right.targetDate))[0];
   if (sprintCourse && cards.length < limit) {
     cards.push({
       id: `sprint-${sprintCourse.id}`,

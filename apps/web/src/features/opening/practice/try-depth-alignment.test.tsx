@@ -140,7 +140,7 @@ describe("Public /try & Study Workbench depth alignment, single topbar, and per-
         <PracticeWorkbenchHost
           entryMode="try"
           authEntry="/login"
-          initialNav="explore"
+          initialView="Z2_LIVING_BOOK"
           initialStageMode="study"
         />,
       );

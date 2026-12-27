@@ -6,6 +6,7 @@ import { buildSpanTargetedExplanation, getSpanProblem, solveSpanProblem, verifyS
 import { learningAttemptSchema, type LearningAttempt, type LearningObservation } from "@aistudy/contracts";
 import { listSpanReservedProblems } from "@aistudy/domain/span-heldout-catalog";
 import { SpanLessonRequestError, type SpanLessonDetails } from "../teaching/span/span-session-client";
+import { useCurrentStudyContext } from "../assistant/current-study-context";
 import { SpanLessonSession } from "../teaching/span/span-lesson-session";
 import { createSpanStudySession } from "./adapters/span";
 import { StudySession, StudySessionShell } from "./study-session-shell";
@@ -23,9 +24,16 @@ vi.mock("../learning/practice-draft", async original => ({ ...await original<typ
 vi.mock("../teaching/span/span-session-client", async original => ({ ...await original<typeof import("../teaching/span/span-session-client")>(), spanLessonRequest: mocks.request }));
 vi.mock("../teaching/span/span-hint-client", async original => ({ ...await original<typeof import("../teaching/span/span-hint-client")>(), requestSpanHint: mocks.hint }));
 vi.mock("../assistant/study-exposure-ack", () => ({ acknowledgeStudyExposure: mocks.ack }));
+vi.mock("../teaching/learner-state-card", () => ({ LearnerStateCard: () => null }));
+vi.mock("../teaching/study-intent-controls", () => ({ StudyIntentControls: () => null }));
+vi.mock("../teaching/span/delayed-retest-control", () => ({ SpanDelayedRetestControl: () => null }));
 vi.mock("../teaching/span/span-tutor-control", () => ({ SpanTutorControl: () => null }));
 vi.mock("../v3/motion/view-transition", () => ({ TransitionLink: "a", useTransitionRouter: () => ({ push: mocks.push, replace: vi.fn(), back: vi.fn() }) }));
 
+// jsdom lacks the native dialog API used by the course tools.
+Object.assign(HTMLDialogElement.prototype, {
+  close(this: HTMLDialogElement) { this.open = false; }, showModal(this: HTMLDialogElement) { this.open = true; },
+});
 const problem = getSpanProblem("span-faded-3d")!;
 const solution = solveSpanProblem(problem);
 const uuid = () => crypto.randomUUID();
@@ -76,6 +84,21 @@ async function mount(port: ReturnType<typeof createSpanStudySession>) {
   return { host, root, button, click, select, type, confidence, unmount: () => act(async () => root.unmount()) };
 }
 
+it("sends a self-reported solution with the answer and shows its receipt", async () => {
+  const { details, attempt } = fixture("self-independent", "span-independent-3d");
+  details.attempts = [attempt];
+  const record = { id: uuid(), assistance: "revealed", serverEvaluation: { decision: "correct", reasonCodes: [] } };
+  mocks.read.mockResolvedValueOnce({ observation: null, deliveredAssistance: "none" }).mockResolvedValueOnce({ observation: record, deliveredAssistance: "none" });
+  mocks.submitAttempt.mockResolvedValueOnce(record);
+  const ui = await mount(createSpanStudySession(details, vi.fn()));
+  try {
+    await ui.select("in_span"); await ui.select("revealed", "本题用过的帮助"); await ui.click("提交");
+    expect(mocks.submitAttempt).toHaveBeenCalledWith(attempt.id, expect.objectContaining({ assistance: "revealed" }));
+    expect(ui.host.textContent).toContain("看过完整示范后答对");
+    expect(ui.host.textContent).not.toContain("独立答对");
+  } finally { await ui.unmount(); }
+});
+
 it("submits a gradable self-study answer and saves the next lesson move without tutor authorization", async () => {
   if (solution.kind !== "unique") throw new Error("fixture");
   const { attempt, details } = fixture();
@@ -94,7 +117,8 @@ it("submits a gradable self-study answer and saves the next lesson move without 
     expect(ui.host.querySelectorAll("[data-primary-action]")).toHaveLength(1);
     expect(ui.host.textContent).toContain("约 12 分钟");
     expect(ui.confidence()).toEqual({ pressed: [], locked: false });
-    // Faded example opens with hint 1 exactly once (legacy rule); it is disclosed, not hidden.
+    expect(ui.host.querySelector<HTMLOptionElement>("option[value='independent']")?.disabled).toBe(true);
+    // A faded example opens with one visible hint.
     expect(mocks.hint).toHaveBeenCalledTimes(1);
     expect(ui.button("提示 · 已看 1")).toBeDefined();
     expect(mocks.ack).toHaveBeenCalledTimes(1);
@@ -439,7 +463,49 @@ it.each(["correct", "retest"])("does not offer redo for %s", async scenario => {
   expect(view.canRedo).toBe(false);
 });
 
-it("the v2 lesson owner PATCHes progress and renders the next question after a submitted self-study result", async () => {
+function ActiveQuestion() {
+  const binding = useCurrentStudyContext();
+  return <output data-attempt={binding?.learningAttempt?.id} data-blocked={Boolean(binding?.blockedReason)}>{binding?.context.returnTo}</output>;
+}
+it("unregisters the old question on navigation and never rebinds a late read", async () => {
+  const { attempt, details, courseId, activityId } = fixture("self-independent", "span-independent-3d");
+  details.attempts = [attempt]; const recovered = { ...details.session!, moveId: "self-faded", revision: 2 };
+  mocks.request.mockImplementation(async (_path, _schema, init) => !init ? details : init.method === "PATCH" ? recovered : {});
+  let resolve!: (record: unknown) => void;
+  mocks.read.mockResolvedValueOnce({ observation: null, deliveredAssistance: "none" }).mockReturnValueOnce(new Promise(done => { resolve = done; }));
+  mocks.createAttempt.mockResolvedValue({ ...attempt, id: uuid(), spanExercise: problem });
+  mocks.hint.mockResolvedValue(hintResponse(1));
+  const host = document.createElement("div"), root = createRoot(host); document.body.append(host);
+  const show = (open: boolean) => act(async () => root.render(<><ActiveQuestion />{open && <SpanLessonSession
+    courseId={courseId} sourceIds={attempt.sourceIds} sourceLoadError={false} initialActivityId={activityId} />}</>));
+  try {
+    await show(true);
+    const current = host.querySelector("output")!;
+    expect(current.dataset.attempt).toBe(attempt.id); expect(current.textContent).toContain(`lesson=${activityId}`);
+    const previous = [...host.querySelectorAll("button")].find(button => button.textContent === "回看上一步");
+    await act(async () => previous!.click());
+    expect(current.dataset.attempt).toBeUndefined(); expect(current.dataset.blocked).toBe("true");
+    expect(mocks.read).toHaveBeenCalledTimes(2);
+    await show(false);
+    await act(async () => resolve({ observation: null, deliveredAssistance: "none" }));
+    expect(current.dataset.attempt).toBeUndefined(); expect(current.textContent).toBe("");
+  } finally { await act(async () => root.unmount()); host.remove(); }
+});
+
+it("keeps an unavailable historical question on the recovery screen", async () => {
+  const { attempt, details, courseId, activityId } = fixture("self-independent", "span-independent-3d");
+  details.attempts = [{ ...attempt, spanExercise: undefined }]; mocks.request.mockResolvedValueOnce(details);
+  const host = document.createElement("div"), root = createRoot(host);
+  try {
+    await act(async () => root.render(<SpanLessonSession courseId={courseId} sourceIds={attempt.sourceIds} sourceLoadError={false} initialActivityId={activityId} />));
+    expect(host.querySelector("[role=alert]")?.textContent).toContain("题目还未恢复");
+    expect(host.querySelector("[data-primary-action]")).toBeNull();
+    expect(mocks.createAttempt).not.toHaveBeenCalled();
+  } finally { await act(async () => root.unmount()); }
+});
+
+it.each([true, false])("saves the next question with a single read-only history under either former lesson setting (%s)", async setting => {
+  mocks.v2 = setting;
   const { attempt, details, courseId, activityId } = fixture("self-independent", "span-independent-3d");
   const record = { id: uuid(), assistance: "independent", serverEvaluation: { decision: "correct", reasonCodes: [] } } as unknown as LearningObservation;
   details.attempts = [attempt];
@@ -456,6 +522,8 @@ it("the v2 lesson owner PATCHes progress and renders the next question after a s
   try {
     await act(async () => root.render(<SpanLessonSession courseId={courseId} sourceIds={attempt.sourceIds} sourceLoadError={false} initialActivityId={activityId} />));
     expect(host.textContent).toContain("独立答对");
+    expect(host.querySelectorAll("[data-primary-action]")).toHaveLength(1);
+    expect(host.querySelector("fieldset[aria-label='本次学习意图']")).not.toBeNull();
     const next = [...host.querySelectorAll("button")].find(button => button.textContent?.includes("看下一步安排"));
     expect(next).toBeDefined(); await act(async () => next!.click());
     const patch = mocks.request.mock.calls.find(call => call[2]?.method === "PATCH")!;
@@ -543,7 +611,7 @@ it.each(["explanation", "route choice", "pause"])("remediation_limit exposes thr
   } finally { await ui.unmount(); }
 });
 
-it("the v2 progress owner supplies the revision when switching to overview after remediation_limit", async () => {
+it("the progress owner supplies the revision when switching to overview after remediation_limit", async () => {
   const { attempt, details, courseId, activityId } = fixture("self_study-reserved", "span-independent-3d");
   attempt.spanExercise = { ...attempt.spanExercise!, id: "span-reserved-fraction" }; details.attempts = [attempt];
   mocks.read.mockResolvedValue({ observation: { id: uuid(), assistance: "hinted", serverEvaluation: { decision: "incorrect", reasonCodes: [] } }, deliveredAssistance: "none" });
@@ -574,7 +642,7 @@ it("the v2 progress owner supplies the revision when switching to overview after
   } finally { await act(async () => root.unmount()); host.remove(); }
 });
 
-it.each(["系数代入后，第3坐标没对上。", undefined])("the v2 lesson carries recovered focus %s into the existing explanation, then explicitly advances within its activity", async targetedFocus => {
+it.each(["系数代入后，第3坐标没对上。", undefined])("the lesson carries recovered focus %s into the existing explanation, then explicitly advances within its activity", async targetedFocus => {
   const { attempt, details, courseId, activityId } = fixture("self-example");
   details.targetedFocus = targetedFocus;
   // This is the existing generic presentation, not a generated targeted lesson or proof of model quality.
@@ -1031,19 +1099,17 @@ it.each([[true, false], [false, false], [true, true], [false, true]])("renders b
     expect(host.textContent).toContain(b ? "只补这一个有依据的先修步骤，再返回原要求" : "外部先修关系与薄弱证据尚未确认");
     if (b) expect(host.textContent).not.toContain("外部先修关系与薄弱证据尚未确认");
     expect(host.textContent).not.toContain("span 是所有");
-    expect([...host.querySelectorAll("button")].some(row => row.textContent === "授权或课程状态更新后，重新读取本节")).toBe(v2);
+    expect([...host.querySelectorAll("button")].some(row => row.textContent === "重新读取本节")).toBe(true);
     expect(host.querySelector("[aria-label='span 学习目录']")).toBeNull();
     expect(mocks.createAttempt).not.toHaveBeenCalled(); expect(mocks.submitAttempt).not.toHaveBeenCalled();
     expect(mocks.request.mock.calls.some(call => call[2]?.method === "PATCH" || String(call[0]).endsWith("/next"))).toBe(false);
     const protocol = b ? { prerequisiteRepairVersion: 1 } : { repairVersion: 1 };
     expect(requestBodies("/presentation")).toEqual([{ activityId: snapshot.activityId, ...protocol, stage: "example", clientKey: `span-${b ? "prerequisite" : "repair"}:${snapshot.activityId}:v1:example` }]);
-    if (v2) {
-      await click("授权或课程状态更新后，重新读取本节");
-      expect(mocks.request.mock.calls.filter(call => !call[2])).toHaveLength(2);
-      expect(requestBodies("/presentation")).toHaveLength(2);
-      expect(requestBodies("/presentation")[1]).toEqual(requestBodies("/presentation")[0]);
-      expect(host.textContent).toContain(explanation.brief);
-    }
+    await click("重新读取本节");
+    expect(mocks.request.mock.calls.filter(call => !call[2])).toHaveLength(2);
+    expect(requestBodies("/presentation")).toHaveLength(2);
+    expect(requestBodies("/presentation")[1]).toEqual(requestBodies("/presentation")[0]);
+    expect(host.textContent).toContain(explanation.brief);
     await click("开始做题");
     expect(snapshot.moveId).toBe("self-faded");
     expect(mocks.hint).not.toHaveBeenCalled();
@@ -1263,7 +1329,7 @@ it.each([true, false])("keeps unavailable B history read-only in V2=%s and permi
   try {
     await act(async () => root.render(<SpanLessonSession courseId={snapshot.courseId} sourceIds={snapshot.sourceIds} sourceLoadError={false} initialActivityId={snapshot.activityId} />));
     expect(host.textContent).toContain("原先修证据已变化"); expect(host.querySelector("select, input, [data-primary-action]")).toBeNull();
-    expect(host.textContent).not.toContain("授权或课程状态更新后，重新读取本节");
+    expect(host.textContent).not.toContain("重新读取本节");
     await click("查看原活动历史"); expect(host.textContent).toContain(record.answer); expect(host.textContent).toContain("只读");
     expect(mocks.request).toHaveBeenCalledTimes(1);
     await click("返回重新选择"); await click("暂停并保留记录");

@@ -1,12 +1,13 @@
-share-poster.woff is a subset of Noto Sans CJK SC Regular 2.004.
+share-poster.woff is a static subset of Noto Sans SC 2.004-H2, weight 400.
 Copyright 2014-2021 Adobe (http://www.adobe.com/).
-Source: https://github.com/notofonts/noto-cjk/blob/Sans2.004/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf
+Source: https://github.com/google/fonts/blob/2894aab31764f10f29c421bdfd2340d3b382d384/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf
+Upstream SHA-256: a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da
 
-The subset retains the glyphs for share catalog and poster copy, printable
-ASCII and poster punctuation. To extend it, collect those characters in a
-UTF-8 text file and run fontTools against the source font:
-
-pyftsubset NotoSansCJKsc-Regular.otf --text-file=characters.txt --flavor=woff --output-file=share-poster.woff --no-hinting --layout-features= --name-IDs=0,1,2,3,4,5,6,13,14
+To extend the subset, keep the existing Unicode coverage and add the new
+catalog and poster characters. Use fontTools to subset the source TTF with
+--no-hinting --layout-features= --name-IDs=0,1,2,3,4,5,6,13,14, instantiate
+wght=400, and retain the prior glyph order, names and line metrics before
+saving as WOFF. Check the old outlines and the poster character coverage.
 
 This Font Software is licensed under the SIL Open Font License,
 Version 1.1.

@@ -23,12 +23,21 @@ export function LessonFocusDialog({ title, children }: { title: string; children
   const [notice, setNotice] = useState("");
   const inline = useRef<HTMLDivElement | null>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
+  const wasOpen = useRef(false);
   useEffect(() => {
     const element = document.createElement("div");
     element.className = "flex h-full min-h-0 min-w-0 flex-1 flex-col";
     setHost(element);
     return () => { element.remove(); };
   }, []);
+  useEffect(() => {
+    // The old modal's focus trap has now been removed. Radix's deferred
+    // return could otherwise move focus after the lesson has reopened.
+    const justClosed = wasOpen.current && !open;
+    wasOpen.current = open;
+    if (justClosed) trigger.current?.focus({ preventScroll: true });
+  }, [open]);
+
   function changeOpen(next: boolean) {
     if (next && host?.querySelector("iframe") && !(inline.current as MoveContainer | null)?.moveBefore) {
       setNotice("当前浏览器无法保留嵌入内容的状态，请继续在本页学习。");
@@ -56,9 +65,8 @@ export function LessonFocusDialog({ title, children }: { title: string; children
       <div className="pointer-events-none fixed inset-0 z-50 overflow-hidden" aria-hidden={open ? undefined : true} inert={!open}>
         {open ? <Dialog.Overlay className="pointer-events-auto absolute inset-0 bg-ink/30 backdrop-blur-[2px] reduced-transparency:backdrop-none" /> : null}
         <div data-lesson-focus-frame="true" data-state={open ? "open" : "closed"} className="absolute inset-0 bg-surface text-text transition-[transform,opacity] duration-[220ms] ease-out-expo data-[state=open]:pointer-events-auto data-[state=open]:scale-100 data-[state=open]:opacity-100 data-[state=closed]:pointer-events-none data-[state=closed]:scale-[0.99] data-[state=closed]:opacity-0 motion-reduce:transition-none sm:inset-5 sm:rounded-card sm:border sm:border-line sm:shadow-overlay">
-          {open ? <Dialog.Content className="flex h-full min-h-0 min-w-0 flex-col" aria-describedby={undefined} onCloseAutoFocus={event => {
-            event.preventDefault(); trigger.current?.focus({ preventScroll: true });
-          }}>
+          {open ? <Dialog.Content className="flex h-full min-h-0 min-w-0 flex-col" aria-describedby={undefined}
+            onCloseAutoFocus={event => event.preventDefault()}>
             <header className="flex shrink-0 items-center justify-between gap-3 border-b border-line px-5 py-3">
               <Dialog.Title className="min-w-0 break-words font-serif text-lg font-medium">{title}</Dialog.Title>
               <Dialog.Close asChild><button type="button" className={`${ui.quiet} shrink-0`}><Minimize2 size={16} aria-hidden="true" />退出专注</button></Dialog.Close>

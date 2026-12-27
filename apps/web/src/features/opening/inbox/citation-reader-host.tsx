@@ -204,6 +204,8 @@ const peekSourceContentSchema = z.object({
   version: z.number().int().nonnegative(),
   currentVersion: z.number().int().nonnegative(),
   page: z.number().int().positive().nullable(),
+  chunkId: z.string().uuid().optional(),
+  paragraph: z.number().int().positive().optional(),
   pageKind: z.enum(["physical", "section"]),
   text: z.string().max(20000),
   truncated: z.boolean(),
@@ -364,7 +366,7 @@ function PeekMediaAnchorPlayer({
 }
 
 function peekDocumentTargetKey(recordId: string, target: SourceViewerTarget): string {
-  return `${recordId}:${target.version}:${target.page ?? ""}:${target.slideLabel ?? ""}:${target.startMs ?? ""}:${target.endMs ?? ""}:${target.keyframeChunkId ?? ""}`;
+  return `${recordId}:${target.version}:${target.chunkId ?? ""}:${target.paragraph ?? ""}:${target.page ?? ""}:${target.slideLabel ?? ""}:${target.startMs ?? ""}:${target.endMs ?? ""}:${target.keyframeChunkId ?? ""}`;
 }
 
 function PeekDocumentContentPreview({
@@ -399,6 +401,8 @@ function PeekDocumentContentPreview({
 
     setLoadState({ kind: "loading" });
     const query = new URLSearchParams({ version: String(target.version) });
+    if (target.paragraph) query.set("paragraph", String(target.paragraph));
+    if (target.chunkId) query.set("chunkId", target.chunkId);
     if (target.page != null) query.set("page", String(target.page));
 
     void fetchImpl(
@@ -422,6 +426,7 @@ function PeekDocumentContentPreview({
         if (
           content.sourceId !== record.id
           || content.version !== target.version
+          || content.chunkId !== target.chunkId || content.paragraph !== target.paragraph
           || (target.page != null && content.page !== target.page)
         ) {
           setLoadState({ kind: "fallback" });
@@ -440,7 +445,7 @@ function PeekDocumentContentPreview({
       contentSeq.current++;
       controller.abort();
     };
-  }, [fetchStatus, previewKind, record.id, target.page, target.version, unlocatedAnchor]);
+  }, [fetchStatus, previewKind, record.id, target.chunkId, target.paragraph, target.page, target.version, unlocatedAnchor]);
 
   if (previewKind === "image") {
     return (
@@ -859,6 +864,12 @@ export function CitationReaderHost({
       }
     }
 
+    // TransitionLink handles clicks before document bubbling. Keep the workshop mounted
+    // while the reader is open, without changing unrelated navigation or modified clicks.
+    function onWorkshopClick(event: MouseEvent) {
+      if (event.target instanceof Element && event.target.closest("a[data-workshop-citation]")) onClick(event);
+    }
+    document.addEventListener("click", onWorkshopClick, true);
     document.addEventListener("click", onClick);
     document.addEventListener("keydown", onKeyDown);
     document.addEventListener("keyup", onKeyUp);
@@ -866,6 +877,7 @@ export function CitationReaderHost({
     window.addEventListener("blur", onWindowBlur);
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
+      document.removeEventListener("click", onWorkshopClick, true);
       document.removeEventListener("click", onClick);
       document.removeEventListener("keydown", onKeyDown);
       document.removeEventListener("keyup", onKeyUp);
@@ -927,6 +939,7 @@ export function CitationReaderHost({
         record={record}
         requestedVersion={request.target.version}
         page={request.target.page}
+        chunkId={request.target.chunkId} paragraph={request.target.paragraph}
         startMs={request.target.startMs}
         endMs={request.target.endMs}
         keyframeChunkId={request.target.keyframeChunkId}

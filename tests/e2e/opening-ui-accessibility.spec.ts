@@ -51,7 +51,7 @@ async function openView(page: Page, view: View) {
     case "today":
       await page.goto("/opening/today");
       await expect(page.getByTestId("opening-studio-frame")).toBeVisible();
-      await expect(page.getByTestId("today-practice-entry")).toBeVisible();
+      await expect(page.getByRole("region", { name: "练习与课程", exact: true })).toBeVisible();
       break;
     case "courses":
       await page.goto("/opening/courses");
@@ -62,9 +62,9 @@ async function openView(page: Page, view: View) {
     case "progress": {
       await page.goto(`${courseHref}?tab=${view}`);
       await expect(page.getByRole("heading", { name: courseTitle, exact: true })).toBeVisible();
-      const label = { overview: "学习", units: "学习", progress: "进展" }[view];
+      const label = { overview: "学习安排", units: "章节路线", progress: "记录与资料" }[view];
       await expect(page.getByRole("navigation", { name: "课程分区" }).getByRole("link", { name: label, exact: true })).toHaveAttribute("aria-current", "page");
-      if (view === "overview") await expect(page.getByRole("heading", { name: "本课内容", exact: true })).toBeVisible();
+      if (view === "overview") await expect(page.getByRole("heading", { name: "学习安排", exact: true })).toBeVisible();
       if (view === "units") await expect(page.getByRole("heading", { name: "课程单元", exact: true })).toBeVisible();
       if (view === "progress") {
         await expect(page.getByRole("heading", { name: "学习进展与记录", exact: true })).toBeVisible();

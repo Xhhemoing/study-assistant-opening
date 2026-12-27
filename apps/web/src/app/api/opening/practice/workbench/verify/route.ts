@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   extractVerifiedLedgerFact,
+  planWorkbenchRetest,
   verifyWorkbenchSubmission,
 } from "../../../../../../features/opening/practice/lf1-verifier-service";
 import {
@@ -20,6 +21,7 @@ const verifySchema = z
     sessionToken: z.string().min(16).max(16_384),
     submissionId: z.string().min(6).max(128).optional(),
     learnerKey: z.string().max(64).optional(),
+    preservePracticeCap: z.boolean().optional(),
     draftMode: z.enum(["paper", "typed", "fallback", "ipad_ink"]),
     verifiedByRules: z.boolean().optional(),
     isOcrMetadataEdit: z.boolean().optional(),
@@ -52,7 +54,7 @@ export async function POST(request: Request): Promise<Response> {
     const { learnerKey, shouldSetCookie } = resolveWorkbenchLearnerIdentity(request, parsed.learnerKey);
     const result = verifyWorkbenchSubmission({
       ...parsed,
-      serverExposedCheck: problemId => isProblemExposedForLearner(learnerKey, problemId),
+      serverExposedCheck: problemId => parsed.preservePracticeCap === true || isProblemExposedForLearner(learnerKey, problemId),
     });
     const fact = extractVerifiedLedgerFact(result, {
       submissionId: parsed.submissionId,
@@ -66,7 +68,10 @@ export async function POST(request: Request): Promise<Response> {
     if (result.finding.kind === "valid" && fact) {
       releaseLearnerClosedBookOnSolve(learnerKey, fact.problemId);
     }
-    return Response.json(receipt ? { ...result, submittedAtMs: receipt.submittedAt } : result, {
+    const retest = receipt?.retestDueAt != null
+      ? planWorkbenchRetest(result.sessionToken, receipt.retestDueAt)
+      : undefined;
+    return Response.json(receipt ? { ...result, submittedAtMs: receipt.submittedAt, retest } : result, {
       status: 200,
       headers: buildWorkbenchLearnerHeaders(learnerKey, shouldSetCookie),
     });

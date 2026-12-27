@@ -1,6 +1,9 @@
 import { z } from "zod";
+import { cookieAuthBaseUrl } from "../../../../../middleware";
+import { isAllowedCookieAuthOrigin } from "../../../../../features/opening/access-policy";
+import { reviewProof } from "../../../../../features/opening/practice/proof-review-service";
 import { verifyMath1Subpart } from "@aistudy/domain";
-import { compileAndSealExamPack, gradeCompiledExamItem } from "../../../../../features/opening/practice/exam-pack-vault-service";
+import { handoutAction, handoutActions } from "../../../../../features/opening/practice/handout-retest-service";
 import {
   checkMath1AiRateLimit,
   loadMath1CloudState,
@@ -39,7 +42,15 @@ function fallbackNoticeForBlockedReason(reason: Math1TutorBlockedReason): string
 export const runtime = "nodejs";
 const headers = { "Cache-Control": "no-store" };
 
+const proofItem = {
+  packId: z.string().min(1).max(80),
+  vaultToken: z.string().min(16).max(32_000),
+  itemId: z.string().min(1).max(32),
+};
+
 const requestSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("review_proof"), ...proofItem, proof: z.string().min(1).max(8000) }).strict(),
+  z.object({ action: z.literal("review_subpart_proof"), itemId: z.string().min(1).max(32), proof: z.string().min(1).max(8000) }).strict(),
   z.object({
     action: z.literal("review_math1"),
     syncCode: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{5,47}$/).optional(),
@@ -50,7 +61,7 @@ const requestSchema = z.discriminatedUnion("action", [
       action: z.literal("verify_item"),
       itemKind: z.enum(["subpart", "variant"]),
       itemId: z.string().min(1).max(32),
-      userInput: z.string().max(400),
+      userInput: z.string().max(8000),
       checkedJustifyIds: z.array(z.string().max(48)).max(20).optional(),
       usedHint: z.boolean().optional(),
     })
@@ -70,25 +81,7 @@ const requestSchema = z.discriminatedUnion("action", [
       answers: z.record(z.string().max(16), z.enum(["a", "b", "c", "d"])),
     })
     .strict(),
-  z
-    .object({
-      action: z.literal("adapt_material"),
-      title: z.string().max(160).optional(),
-      rawText: z.string().min(10).max(20_000),
-      daysUntilExam: z.number().int().min(0).max(365).optional(),
-    })
-    .strict(),
-  z
-    .object({
-      action: z.literal("grade_compiled_item"),
-      packId: z.string().min(1).max(64),
-      vaultToken: z.string().min(16).max(32_000),
-      itemId: z.string().min(1).max(32),
-      capability: z.enum(["step_verifiable", "final_only", "unverified_refused"]),
-      userAnswer: z.string().max(400),
-      assisted: z.boolean().optional(),
-    })
-    .strict(),
+  ...handoutActions,
   z
     .object({
       action: z.literal("ask_lesson_tutor"),
@@ -153,28 +146,29 @@ export async function POST(request: Request) {
   }
 
   const data = parsed.data;
+  if (data.action === "review_proof" || data.action === "review_subpart_proof") {
+    const base = cookieAuthBaseUrl(process.env, new URL(request.url).origin);
+    if (!base || !isAllowedCookieAuthOrigin(request.headers.get("origin"), base)
+        || request.headers.get("sec-fetch-site") === "cross-site") {
+      return Response.json({ error: "origin" }, { status: 403, headers });
+    }
+    const input = data.action === "review_proof" ? data : {
+      proof: data.proof,
+      question: getMath1Curriculum().mockProblems.flatMap(problem => problem.subparts
+        .filter(s => s.id === data.itemId && s.verifierKind === "proof_check")
+        .map(s => [problem.stemZh, s.promptZh].join("\n")))[0] ?? "",
+    };
+    const { status, ...body } = await reviewProof(request, input);
+    return Response.json(body, { status, headers });
+  }
   if (data.action === "review_math1") return reviewMath1(request, data.review, data.syncCode);
   if (data.action === "score_diagnostic") {
     const report = computeMath1DiagnosticReport(getMath1Curriculum(), data.answers);
     return Response.json({ report }, { headers });
   }
-  if (data.action === "adapt_material") {
-    const { publicPack, vaultToken } = compileAndSealExamPack({
-      title: data.title,
-      rawText: data.rawText,
-      daysUntilExam: data.daysUntilExam,
-    });
-    return Response.json(
-      { adaptation: publicPack.adaptation, publicPack, vaultToken },
-      { headers },
-    );
-  }
-  if (data.action === "grade_compiled_item") {
-    const graded = gradeCompiledExamItem(data);
-    if (!graded.ok) {
-      return Response.json({ error: graded.error }, { status: 400, headers });
-    }
-    return Response.json({ result: graded }, { headers });
+  if (data.action === "adapt_material" || data.action === "open_compiled_variant" || data.action === "open_proof_guide" ||
+      data.action === "grade_compiled_item" || data.action === "sync_handout_retests") {
+    return handoutAction(request, data);
   }
   if (data.action === "sync_load") {
     const identity = await resolveMath1SyncIdentity(request, data.syncCode);
@@ -278,6 +272,9 @@ export async function POST(request: Request) {
 
   if (data.action === "verify_item") {
     const item = found.item;
+    if (item.verifierKind !== "proof_check" && data.userInput.length > 400) {
+      return Response.json({ error: "Invalid request payload." }, { status: 400, headers });
+    }
     const checked = data.checkedJustifyIds ?? [];
     const allowed = new Set(item.justifyChecklist.map(condition => condition.id));
     if (new Set(checked).size !== checked.length || checked.some(id => !allowed.has(id))) {

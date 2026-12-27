@@ -21,7 +21,7 @@ vi.mock("./ai-readiness", async () => {
 });
 vi.mock("./proposal-panel", () => ({ ProposalPanel: () => null }));
 
-import { AssistantView } from "./assistant-view";
+import { AssistantView, practiceTopic } from "./assistant-view";
 import { MessageActions } from "./message-actions";
 import { publishVerifiedSessionIdentity } from "../../auth/session-identity";
 
@@ -29,6 +29,15 @@ const conversationId = "11111111-1111-4111-8111-111111111111";
 const courseId = "22222222-2222-4222-8222-222222222222";
 const sourceId = "33333333-3333-4333-8333-333333333333";
 const jobId = "44444444-4444-4444-8444-444444444444";
+it("keeps the exercise through a change of explanation and stops at a new question or a records query", () => {
+  const ask = (text:string) => ({role:"user" as const,text});
+  const original = ask("正交投影为什么要垂直？");
+  const again = ask("我没懂，换个讲法。沿用刚才的问题，用一个具体例子只讲最容易卡住的那一步，先别给完整答案。");
+  expect(practiceTopic([original, again])).toBe("nearest");
+  expect(practiceTopic([original, ask("这次讲矩阵加法"), again])).toBe("addition");
+  expect(practiceTopic([original, ask("换成急刹车的受力分析"), again])).toBeUndefined();
+  expect(practiceTopic([original, {...ask("我上次做对了吗"),systemQuery:true},again])).toBeUndefined();
+});
 let host: HTMLDivElement, root: Root;
 beforeEach(() => {
   readiness.blocked = true;
@@ -117,7 +126,11 @@ it.each(["explain", "composer"] as const)("shares the send lock during source pr
   expect(host.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe(first === "explain" ? "我自己的推导" : "");
 });
 
-it("direct explanation sends once, preserves a written draft, and retries the same logical request", async () => {
+it.each([
+  ["讲细点", "explain", "刚才的问题"],
+  ["自己试一道", "hint", "只给题目"],
+  ["我没懂", "hint", "换个讲法"],
+] as const)("%s sends once, preserves a written draft, and retries the same logical request", async (label, mode, request) => {
   const submitTurn = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({ jobId, turnId: sourceId });
   const turns = [{ id: sourceId, conversationId, role: "assistant", text: "先想想第一步", status: "complete", mode: "hint", citations: [], createdAt: "2026-10-21T10:00:00Z" }];
   const api = {
@@ -127,14 +140,14 @@ it("direct explanation sends once, preserves a written draft, and retries the sa
     getJob: vi.fn(async () => ({ id: jobId, status: "succeeded", error: null, updatedAt: "2026-10-21T10:00:00Z" })),
   } as unknown as OpeningApi;
   await act(async () => root.render(<AssistantView api={api} initialConversationId={conversationId} initialDraft="保留我正在写的推导" />));
-  const explain = () => Array.from(host.querySelectorAll("button")).find(button => button.textContent === "讲细点")!;
+  const explain = () => Array.from(host.querySelectorAll("button")).find(button => button.textContent === label)!;
   await act(async () => { explain().click(); explain().click(); });
   expect(submitTurn).toHaveBeenCalledOnce();
   expect(host.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("保留我正在写的推导");
   await act(async () => explain().click());
   expect(submitTurn).toHaveBeenCalledTimes(2);
   expect(submitTurn.mock.calls[1]?.[0]).toEqual(submitTurn.mock.calls[0]?.[0]);
-  expect(submitTurn.mock.lastCall?.[0]).toMatchObject({ mode: "explain", purpose: "answer", privacy: "saved", text: expect.stringContaining("刚才的问题") });
+  expect(submitTurn.mock.lastCall?.[0]).toMatchObject({ mode, purpose: "answer", privacy: "saved", text: expect.stringContaining(request) });
   expect(host.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("保留我正在写的推导");
 });
 
@@ -151,7 +164,7 @@ it("uses a new direct-explanation request when the help scope changes after a fa
     .mockRejectedValueOnce(new Error("offline"))
     .mockResolvedValueOnce({ jobId, turnId: sourceId });
   const api = {
-    listSources: vi.fn(async () => []), submitTurn, listTutorActions: vi.fn(async () => []),
+    listSources: vi.fn(async () => []), submitTurn, listTutorActions: vi.fn(async () => [{ kind: "guided", reason: "核对第三行" }]),
     createConversation: vi.fn(async () => ({ id: conversationId, title: "练习", courseId })),
     resumeConversation: vi.fn(async () => ({ conversationId, courseId, sourceIds: [], boundedHistory: [], historyTruncated: false })),
     listTurns: vi.fn(async () => [{ id: sourceId, conversationId, role: "assistant", text: "先想想第一步", status: "complete", mode: "hint", citations: [], createdAt: "2026-10-21T10:00:00Z" }]),
@@ -160,6 +173,9 @@ it("uses a new direct-explanation request when the help scope changes after a fa
   } as unknown as OpeningApi;
   await act(async () => root.render(<AssistantView api={api} learningAttempt={attempt}
     studyContext={{ courseId, attemptId: attempt.id }} initialDraft="这一题怎么开始？" />));
+  await act(async () => Array.from(host.querySelectorAll("button")).find(b => b.textContent === "开始引导提示")!.click());
+  expect(host.querySelector("textarea")!.value).toBe("这一题怎么开始？");
+  expect(submitTurn).not.toHaveBeenCalled();
   await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="发送"]')!.click());
   const explain = () => Array.from(host.querySelectorAll("button")).find(button => button.textContent === "讲细点")!;
   await act(async () => explain().click());

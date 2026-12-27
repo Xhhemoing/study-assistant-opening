@@ -167,8 +167,9 @@ export function AuthForm({ mode, returnTo, tryContext, registrationClosed = fals
         return;
       }
       authenticated = true;
+      const destination = safeAuthReturnPath(returnTo);
       const target = tryContext ? withAuthLocaleQuery(continuedTryHref(tryContext, mode), locale)
-        : mode === "register" ? "/onboarding" : safeAuthReturnPath(returnTo) ?? "/";
+        : mode === "register" && !destination?.startsWith("/opening/") ? "/onboarding" : destination ?? "/";
       setNavigationTarget(target);
       router.replace(target);
       router.refresh();

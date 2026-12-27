@@ -12,6 +12,13 @@ describe("public agent results", () => {
     expect(safe).toEqual({ summaryText: "Quiz ready", blindQuizQuestions: [question], citations: [], proposalIds: [], artifactRefs: [] });
     expect(agentStepPublicResultSchema.parse(safe)).toEqual(safe);
   });
+  it("recovers verified same-page passage keys from saved citation refs", () => {
+    const ids = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"];
+    const citation = { sourceId: "33333333-3333-4333-8333-333333333333", sourceVersion: 2, page: 7, label: "Notes" };
+    const result = sanitizeAgentStepPublicResult({ summaryText: "See both", citations: [citation, citation],
+      artifactRefs: ids.map(targetId => ({ ...citation, kind: "citation", targetId })) });
+    expect(result?.citations.map(c => c.chunkId)).toEqual(ids);
+  });
   it("keeps malformed stored results out of the public snapshot", () => {
     expect(sanitizeAgentStepPublicResult({ summaryText: "Quiz", blindQuizQuestions: [{ ...question, choices: [{ answer: "secret" }] }] })).toBeNull();
   });

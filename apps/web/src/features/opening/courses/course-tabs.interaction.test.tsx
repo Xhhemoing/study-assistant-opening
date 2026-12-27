@@ -36,7 +36,8 @@ it("follows App Router search updates and real history without remounting course
   expect(host.querySelector('section[aria-label="学习"]')?.hasAttribute("hidden")).toBe(true);
   expect(host.querySelector("input")).toBe(draft);
   expect(draft.value).toBe("刚刚写到这里");
-  await act(async () => host.querySelector<HTMLAnchorElement>('nav a[href*="tab=notes"]')!.click());
+  await act(async () => host.querySelector<HTMLAnchorElement>('nav a[href*="tab=progress"]')!.click());
+  expect(host.querySelector('section[aria-label="笔记"]')?.hasAttribute("hidden")).toBe(false);
   const note = host.querySelector("textarea")!; note.value = "继续写笔记";
   await act(async () => {
     window.history.replaceState(null, "", "?tab=overview");

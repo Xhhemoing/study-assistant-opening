@@ -58,7 +58,7 @@ export function TeachingLoopTrialEmpty({
       </p>
       <p className="mt-4">
         <Link href="/onboarding" className={ui.quiet}>先填写学习目标与每日时间</Link>
-        <Link href={assistantHref ?? "/opening/assistant"} className={ui.quiet}>
+        <Link href={assistantHref ?? "/opening/agent"} className={ui.quiet}>
           打开自由对话（次要）
         </Link>
       </p>

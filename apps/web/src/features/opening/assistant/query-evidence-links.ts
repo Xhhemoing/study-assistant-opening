@@ -9,7 +9,7 @@ const MATERIAL = new RegExp(`^/opening/library\\?tab=materials&source=${UUID}&ve
 /** Only the read routes emitted by the query executor; encoded URL interpretation is unnecessary. */
 export function isQueryEvidenceHref(href: string): boolean {
   if (/[\s%\\]/.test(href)) return false;
-  return ["/opening/today", "/opening/settings", "/opening/library", "/opening/cards", "/opening/sprint"].includes(href)
+  return ["/opening/today", "/opening/settings", "/opening/library", "/opening/cards", "/opening/review?tab=cards", "/opening/sprint"].includes(href)
     || COURSE.test(href) || MATERIAL.test(href) || NOTE.test(href);
 }
 

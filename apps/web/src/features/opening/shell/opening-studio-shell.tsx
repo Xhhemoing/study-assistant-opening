@@ -1,26 +1,28 @@
 "use client";
 
-import { ArrowLeft, BookOpen, GraduationCap, Library, Link2, Minimize2, MoreHorizontal, RotateCcw, Search, Sparkles, X, type LucideIcon } from "lucide-react";
+import { ArrowLeft, BookOpen, ChevronsLeftRight, ChevronsRightLeft, Link2, MessageSquarePlus, Minimize2, MoreHorizontal, Search, Sparkles, X } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from "react";
 import { getVerifiedSessionNamespace } from "../../auth/session-identity";
+import { useActiveStudy } from "../assistant/current-study-context";
 import { ConversationCompanionProvider } from "../assistant/conversation-companion";
 import { OpeningCapabilityNotice } from "../capabilities/capabilities-provider";
 import { subscribeOpeningPrivacyChange } from "../client/privacy-change";
 import { CitationReaderHost } from "../inbox/citation-reader-host";
 import { useOpeningLocale } from "../opening-copy";
 import { EscapePriority, ShortcutRegistryProvider, useEscapeLayer, useShortcut } from "../v3/input/keyboard-system";
+import { useLayoutPref } from "../v3/shell/use-layout-pref";
 import { SingleSystemStrip } from "../v3/layout/system-strip";
 import { TransitionLink } from "../v3/motion/view-transition";
 import { MasteryDrawerProvider } from "../v3/ui/mastery-drawer";
 import { StatusToastProvider } from "../v3/ui/toast";
 import { OpeningAccountMenu } from "./account-menu";
-import { ConnectionNotice } from "./connection-notice";
-import { navigationIsActive, openingNavigation, type OpeningNavigationItem } from "./navigation";
+import { navigationIsActive, openingNavigation } from "./navigation";
 import { OpeningAccountContext } from "./opening-account-context";
-import type { OpeningShellBootstrap } from "./opening-shell-v3";
+import type { OpeningShellBootstrap } from "./load-shell-bootstrap";
+import { PageFeedbackDrawer } from "./page-feedback-drawer";
 import { DueReviewCountContext, useShellDueReviewCount } from "./review-count";
-import { StudioMobileTabBar } from "./studio-mobile-tab-bar";
+import { StudioNavigation } from "./studio-navigation";
 import { ThemeToggleButton } from "./theme-toggle-button";
 import {
   buildOpeningNavHref,
@@ -37,19 +39,8 @@ const CommandPalette = lazy(() =>
   import("../search/command-palette").then(module => ({ default: module.CommandPalette })),
 );
 
-const DESKTOP_NAV_ICONS: Record<OpeningNavigationItem["icon"], LucideIcon> = {
-  start: BookOpen,
-  courses: GraduationCap,
-  review: RotateCcw,
-  library: Library,
-  assistant: Sparkles,
-  sprint: GraduationCap,
-  cards: RotateCcw,
-  search: Library,
-};
-
-function resolveImmersiveReturn(pathname: string, hasSourceId: boolean, locale: "zh" | "en"): { href: string; label: string } | null {
-  if (pathname === "/opening/practice" && !hasSourceId) {
+function resolveImmersiveReturn(pathname: string, isPracticeLab: boolean, locale: "zh" | "en"): { href: string; label: string } | null {
+  if (isPracticeLab) {
     return { href: "/opening/today", label: locale === "en" ? "Today" : "返回今日" };
   }
   const courseStudyMatch = /^\/opening\/courses\/([^/]+)\/study(?:\/|$)/.exec(pathname);
@@ -64,10 +55,10 @@ function resolveImmersiveReturn(pathname: string, hasSourceId: boolean, locale: 
 
 /**
  * Unified Global Workspace Shell:
- * - Single consistent 44px topbar on every authenticated `/opening/*` route (zero disappearing navbars or split shells).
- * - Driven by `openingNavigation()` single source of truth: Today · Courses · Review · Library · Assistant.
+ * - One top bar and the same primary destinations across authenticated routes.
+ * - Driven by `openingNavigation()` single source of truth: Today · Courses · Assistant · Library · Review.
  * - Desktop shows all 5 primary destinations with `aria-current="page"`; `<768px` mobile pairs a clean topbar with a
- *   5-tab safe-area bottom bar (`StudioMobileTabBar`), automatically hiding the bottom bar on immersive study/lab screens.
+ *   5-tab safe-area bottom bar (`StudioNavigation`), automatically hiding the bottom bar on immersive study/lab screens.
  */
 export function OpeningStudioShell({
   children,
@@ -94,7 +85,11 @@ function OpeningStudioShellInner({
   const pathname = usePathname() ?? "";
   const searchParams = useSearchParams();
   const router = useRouter();
-  const { locale, copy } = useOpeningLocale();
+  const { locale, copy, setLocale } = useOpeningLocale();
+  const requestedLocale = searchParams.get("lang");
+  useEffect(() => {
+    if (requestedLocale === "en" || requestedLocale === "zh") setLocale(requestedLocale);
+  }, [requestedLocale, setLocale]);
 
   const userLabel = initialBootstrap?.userLabel ?? "";
   const dueCount = useShellDueReviewCount(pathname, initialBootstrap?.dueCount);
@@ -102,6 +97,10 @@ function OpeningStudioShellInner({
   const [accountOpen, setAccountOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
+  const [layout, setLayout] = useLayoutPref();
+  const compact = layout.nav === "compact";
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const closeFeedback = useCallback(() => setFeedbackOpen(false), []);
   const [workbenchOpen, setWorkbenchOpen] = useState(false);
   const [logoutPending, setLogoutPending] = useState(false);
   const [logoutError, setLogoutError] = useState("");
@@ -115,8 +114,10 @@ function OpeningStudioShellInner({
   const toggleFocus = useCallback(() => setFocusMode(v => !v), []);
 
   const searchParamsKey = searchParams.toString();
+  const study = useActiveStudy(pathname);
+  const studyReturnTo = study?.context.returnTo;
   useEffect(() => {
-    const routeCtx = extractActiveOpeningContext(pathname, new URLSearchParams(searchParamsKey));
+    const routeCtx = extractActiveOpeningContext(pathname, new URLSearchParams(searchParamsKey), studyReturnTo);
     setActiveContextState(prevState => {
       const sameNamespace = prevState.namespace === sessionNamespace;
       const prev = sameNamespace ? prevState.context : {};
@@ -130,25 +131,21 @@ function OpeningStudioShellInner({
       if (sessionNamespace && (merged.courseId || merged.sourceId)) {
         writeStoredActiveContext(merged, sessionNamespace);
       }
-      if (
-        sameNamespace &&
-        merged.courseId === prev.courseId &&
-        merged.sourceId === prev.sourceId
-      ) {
-        return prevState;
-      }
+      if (sameNamespace && merged === prev) return prevState;
       return { namespace: sessionNamespace, context: merged };
     });
-  }, [pathname, searchParamsKey, sessionNamespace]);
+  }, [pathname, searchParamsKey, sessionNamespace, studyReturnTo]);
 
   const clearActiveContext = useCallback(() => {
     clearStoredActiveContext(sessionNamespace);
     setActiveContextState({ namespace: sessionNamespace, context: {} });
   }, [sessionNamespace]);
 
-  const hasSourceId = Boolean(searchParams.get("sourceId"));
-  const isPracticeLab = pathname === "/opening/practice" && !hasSourceId;
-  const immersiveReturn = resolveImmersiveReturn(pathname, hasSourceId, locale);
+  const isPracticeLab = pathname === "/opening/practice" && !searchParams.has("sourceId") && (
+    ["math", "cs408"].includes(searchParams.get("discipline") ?? "") || searchParams.has("sync") ||
+    ["studio", "closed-book"].includes(searchParams.get("view") ?? "")
+  );
+  const immersiveReturn = resolveImmersiveReturn(pathname, isPracticeLab, locale);
   const isImmersive = immersiveReturn !== null;
   const navItems = openingNavigation({ locale });
   const activeNavItem = navItems.find(item => navigationIsActive(item.href, pathname, "", { locale }));
@@ -168,8 +165,34 @@ function OpeningStudioShellInner({
       pathname !== "/opening/agent" &&
       ((activeContext.courseId && !onCurrentActiveCourse) || (activeContext.sourceId && !onCurrentActiveSource)),
   );
-  const linkedAgentHref = buildOpeningNavHref("/opening/agent", activeContext);
+  const linkedAgentHref = study?.href ?? buildOpeningNavHref("/opening/agent", activeContext);
+  useShortcut({
+    id: "studio-shell-agent",
+    combo: "mod+j",
+    scope: "global",
+    allowInInput: true,
+    enabled: pathname !== "/opening/agent" && !paletteOpen && !accountOpen && !feedbackOpen,
+    handler: () => {
+      if (document.querySelector('dialog[open]:not([data-study-companion]),[role="dialog"][aria-modal="true"]')) return;
+      router.push(linkedAgentHref);
+    },
+  });
 
+  const navProps = { pathname, locale, dueCount, pendingCount, activeContext, linkedAgentHref };
+  const feedbackLabel = locale === "en" ? "Page feedback" : "反馈此页";
+  const feedbackButton = (
+    <button
+      type="button"
+      aria-label={feedbackLabel}
+      title={feedbackLabel}
+      aria-haspopup="dialog"
+      aria-expanded={feedbackOpen}
+      onClick={() => setFeedbackOpen(true)}
+      className="inline-flex size-11 items-center justify-center rounded-pill text-text-2 hover:bg-studio-well hover:text-text"
+    >
+      <MessageSquarePlus size={16} aria-hidden />
+    </button>
+  );
   const openAccountMenu = useCallback(() => setAccountOpen(true), []);
   const handleAccountOpenChange = useCallback((next: boolean) => {
     setAccountOpen(next);
@@ -185,14 +208,14 @@ function OpeningStudioShellInner({
     combo: "mod+k",
     scope: "global",
     allowInInput: true,
-    enabled: !isPracticeLab && !paletteOpen,
+    enabled: !isPracticeLab && pathname !== "/opening/agent" && !paletteOpen,
     handler: () => {
       if (document.querySelector('dialog[open],[role="dialog"][data-state="open"],[role="dialog"][aria-modal="true"]')) return;
       setPaletteOpen(true);
     },
   });
 
-  useEscapeLayer(EscapePriority.WORKBENCH_OR_FOCUS_MODE, focusMode && !paletteOpen, () => {
+  useEscapeLayer(EscapePriority.WORKBENCH_OR_FOCUS_MODE, focusMode && !paletteOpen && !feedbackOpen, () => {
     if (document.querySelector('dialog[open],[role="dialog"][data-state="open"],[role="dialog"][aria-modal="true"]')) return false;
     setFocusMode(false);
   });
@@ -280,8 +303,8 @@ function OpeningStudioShellInner({
                       aria-label={locale === "en" ? "Study space navigation" : "学习空间导航"}
                       className="v19-bar-top z-30 shrink-0"
                     >
-                      <div className="mx-auto flex h-[44px] max-w-[1040px] items-center justify-between gap-2 px-4 sm:px-6">
-                        <div className="flex min-w-0 items-center gap-2">
+                      <div className="mx-auto flex min-h-12 max-w-[1280px] items-center justify-between gap-2 px-3 sm:px-6 md:grid md:min-h-14 md:grid-cols-[auto_minmax(0,1fr)_auto] lg:grid-cols-[1fr_auto_1fr]">
+                        <div className="flex min-w-0 items-center gap-2 md:contents">
                           {immersiveReturn ? (
                             <TransitionLink
                               href={immersiveReturn.href}
@@ -297,10 +320,8 @@ function OpeningStudioShellInner({
                                 href="/opening/today"
                                 className="inline-flex min-h-11 items-center gap-1.5 rounded-pill px-1.5 text-cap font-semibold text-text"
                               >
-                                <span className="keycap-ink inline-flex size-6 items-center justify-center rounded-md text-[10px]" aria-hidden="true">
-                                  AI
-                                </span>
-                                <span>AIstudy</span>
+                                <BookOpen size={21} className="shrink-0 text-studio-pine" aria-hidden />
+                                <span className="font-serif text-lg">{locale === "en" ? "AIstudy" : "学页"}</span>
                               </TransitionLink>
                               {activeNavItem ? (
                                 <span className="truncate text-cap text-text-2">· {activeNavItem.label}</span>
@@ -308,48 +329,28 @@ function OpeningStudioShellInner({
                             </div>
                           )}
 
-                          <TransitionLink
-                            href="/opening/today"
-                            className="hidden items-center gap-1.5 rounded-pill pr-2 text-cap font-semibold text-text hover:opacity-90 md:inline-flex"
-                          >
-                            <span className="keycap-ink inline-flex size-6 items-center justify-center rounded-md text-[10px]" aria-hidden="true">
-                              AI
-                            </span>
-                            <span>AIstudy</span>
-                          </TransitionLink>
-
-                          <nav
-                            aria-label={copy.nav.desktopLabel}
-                            className="hidden min-w-0 items-center gap-1 md:flex"
-                          >
-                            {navItems.map(item => {
-                              const Icon = DESKTOP_NAV_ICONS[item.icon];
-                              const active = navigationIsActive(item.href, pathname, "", { locale });
-                              const showDue = item.href === "/opening/review" && typeof dueCount === "number" && dueCount > 0;
-                              return (
-                                <TransitionLink
-                                  key={item.href}
-                                  href={buildOpeningNavHref(item.href, activeContext)}
-                                  data-testid={item.href === "/opening/agent" ? "topbar-agent-link" : undefined}
-                                  aria-current={active ? "page" : undefined}
-                                  className={`inline-flex min-h-8 items-center gap-1.5 rounded-pill px-2.5 text-cap transition-colors ${
-                                    active
-                                      ? "bg-studio-pine-soft font-semibold text-studio-pine"
-                                      : "font-medium text-text-2 hover:bg-studio-well hover:text-text"
-                                  }`}
-                                >
-                                  <Icon size={14} aria-hidden="true" />
-                                  <span>{item.label}</span>
-                                  {showDue ? (
-                                    <span className="font-mono text-micro tabular-nums text-studio-pine">{dueCount}</span>
-                                  ) : null}
-                                </TransitionLink>
-                              );
-                            })}
-                          </nav>
+                          <div className="hidden items-center gap-1 md:flex">
+                            <TransitionLink
+                              href="/opening/today"
+                              className="inline-flex min-h-11 items-center gap-2 font-serif text-xl font-semibold text-text hover:opacity-90"
+                            >
+                              <BookOpen size={23} className="text-studio-pine" aria-hidden />
+                              <span>{locale === "en" ? "AIstudy" : "学页"}</span>
+                            </TransitionLink>
+                            <button
+                              type="button"
+                              aria-label={locale === "en" ? compact ? "Expand navigation" : "Collapse navigation" : compact ? "展开导航" : "收起导航"}
+                              aria-expanded={!compact}
+                              onClick={() => setLayout({ nav: compact ? "expanded" : "compact" })}
+                              className="inline-flex size-11 items-center justify-center rounded-pill text-text-2 hover:bg-studio-well hover:text-text"
+                            >
+                              {compact ? <ChevronsLeftRight size={14} aria-hidden /> : <ChevronsRightLeft size={14} aria-hidden />}
+                            </button>
+                          </div>
+                          <StudioNavigation {...navProps} label={copy.nav.desktopLabel} compact={compact} />
                         </div>
 
-                        <div className="flex shrink-0 items-center gap-1 sm:gap-1.5">
+                        <div className="flex shrink-0 items-center justify-self-end gap-1 sm:gap-1.5">
                           <button
                             type="button"
                             aria-label={locale === "en" ? "Open global search" : "打开全局搜索"}
@@ -358,6 +359,7 @@ function OpeningStudioShellInner({
                           >
                             <Search size={15} aria-hidden="true" />
                           </button>
+                          {feedbackButton}
                           <ThemeToggleButton locale={locale} />
                           <button
                             type="button"
@@ -368,7 +370,7 @@ function OpeningStudioShellInner({
                             onClick={openAccountMenu}
                             className="inline-flex min-h-11 items-center gap-1.5 rounded-pill px-2.5 text-cap font-medium text-text-2 transition-colors hover:bg-studio-well hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring md:min-h-8"
                           >
-                            {userLabel ? <span className="hidden max-w-[120px] truncate sm:inline">{userLabel}</span> : null}
+                            {userLabel ? <span className="hidden max-w-24 truncate xl:inline">{userLabel}</span> : null}
                             <MoreHorizontal size={16} aria-hidden="true" />
                           </button>
                         </div>
@@ -384,6 +386,7 @@ function OpeningStudioShellInner({
                         <Minimize2 size={14} aria-hidden="true" />
                         <span>{copy.shell.exitFocus}</span>
                       </button>
+                      {feedbackButton}
                       <button
                         type="button"
                         aria-label={copy.accountMenu.more}
@@ -403,19 +406,21 @@ function OpeningStudioShellInner({
                       aria-label={locale === "en" ? "Active linked study context" : "当前关联学习上下文"}
                       className="v19-bar-top shrink-0 border-t border-line-hair"
                     >
-                      <div className="mx-auto flex min-h-9 max-w-[1040px] flex-wrap items-center justify-between gap-2 px-4 py-1 sm:px-6">
+                      <div className="mx-auto flex min-h-9 max-w-[1040px] items-center justify-between gap-2 px-4 py-1 sm:px-6">
                         <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-cap text-text-2">
                           <Link2 size={13} aria-hidden="true" className="shrink-0 text-studio-pine" />
-                          <span className="shrink-0 font-medium text-text-2">
+                          <span className="shrink-0 font-medium text-text-2 max-sm:sr-only">
                             {locale === "en" ? "Linked:" : "当前关联："}
                           </span>
                           {activeContext.courseId && !onCurrentActiveCourse ? (
                             <TransitionLink
-                              href={`/opening/courses/${activeContext.courseId}`}
+                              href={activeContext.studyHref ?? `/opening/courses/${activeContext.courseId}`}
                               data-testid="active-context-course-link"
                               className="inline-flex min-h-7 items-center rounded-pill bg-studio-pine-soft px-2.5 text-cap font-medium text-studio-pine transition-opacity hover:opacity-85"
                             >
-                              {locale === "en" ? "Back to course" : "回到课程"}
+                              {activeContext.studyHref
+                                ? (locale === "en" ? "Resume study" : "继续学习")
+                                : (locale === "en" ? "Back to course" : "回到课程")}
                             </TransitionLink>
                           ) : null}
                           {activeContext.sourceId && !onCurrentActiveSource ? (
@@ -451,7 +456,6 @@ function OpeningStudioShellInner({
 
                   <div className="mx-auto w-full max-w-[1040px] px-4 sm:px-6">
                     <SingleSystemStrip alertMessage={logoutError || undefined} onDismissAlert={() => setLogoutError("")} />
-                    <ConnectionNotice />
                     <OpeningCapabilityNotice />
                   </div>
 
@@ -464,14 +468,15 @@ function OpeningStudioShellInner({
                     <div className="flex min-h-full w-full flex-1 flex-col">{children}</div>
                   </main>
 
-                  <StudioMobileTabBar
-                    pathname={pathname}
-                    locale={locale}
-                    mobileLabel={copy.nav.mobileLabel}
-                    dueCount={dueCount}
-                    activeContext={activeContext}
-                    hidden={focusMode || isImmersive}
-                  />
+                  {!focusMode && !isImmersive ? (
+                    <div
+                      data-shell-navigation="mobile"
+                      data-testid="studio-mobile-tab-bar"
+                      className="v19-bar-top shrink-0 border-t border-line-hair px-2 pb-[calc(4px+env(safe-area-inset-bottom))] pt-1 md:hidden"
+                    >
+                      <StudioNavigation {...navProps} label={copy.nav.mobileLabel} mobile />
+                    </div>
+                  ) : null}
                 </div>
 
                 <OpeningAccountMenu
@@ -494,6 +499,7 @@ function OpeningStudioShellInner({
                   </Suspense>
                 ) : null}
 
+                <PageFeedbackDrawer open={feedbackOpen} onClose={closeFeedback} pathname={pathname} locale={locale} />
                 <CitationReaderHost />
               </MasteryDrawerProvider>
             </OpeningAccountContext.Provider>

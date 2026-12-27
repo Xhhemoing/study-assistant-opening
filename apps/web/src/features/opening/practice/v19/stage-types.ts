@@ -76,8 +76,7 @@ export type SprintTopbarTab = Readonly<{
 export type SprintTopbarAction = Readonly<{
   id: string;
   label: string;
-  onClick: () => void;
-}>;
+} & ({ onClick: () => void } | { href: string })>;
 
 export type SprintTopbarBinding = Readonly<{
   disciplineLabel: string;
@@ -102,7 +101,7 @@ export type ZoomStopMeta = Readonly<{
 }>;
 
 export const V19_ZOOM_STOPS: readonly ZoomStopMeta[] = [
-  { id: "Z0_COMPASS", label: "今日", shortLabel: "今日", hint: "先看今天学哪节、复习什么", snapZoom: 0.15, range: [0.05, 0.27] },
+  { id: "Z0_COMPASS", label: "概览", shortLabel: "概览", hint: "查看本课练习与复测", snapZoom: 0.15, range: [0.05, 0.27] },
   { id: "Z1_CONSTELLATION", label: "关联", shortLabel: "关联", hint: "看前置基础与后续常考方向", snapZoom: 0.4, range: [0.28, 0.55] },
   { id: "Z2_LIVING_BOOK", label: "精学", shortLabel: "精学", hint: "看讲解、动手调图表、随堂自测", snapZoom: 0.72, range: [0.56, 0.83] },
   { id: "Z3_SOURCE_PROOF", label: "原书", shortLabel: "原书", hint: "对照原版教材与自己的笔记", snapZoom: 0.95, range: [0.84, 1.0] },

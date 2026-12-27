@@ -79,12 +79,33 @@ it("retains card, selected grade and key after failure and advances only on the 
   expect(value.submissions[1]).toEqual(value.submissions[0]); expect(onGraded).not.toHaveBeenCalled();
   await act(async () => confirm(receipt(value.submissions[1]))); expect(onGraded).toHaveBeenCalledTimes(1); expect(host.textContent).toContain(`正面 ${nextId}`);
 });
-it("keeps legacy flip and immediate grading when the flag is off", async () => {
+it("requires the same explicit save even before capabilities arrive", async () => {
   const value = api(); await render(value.client, false);
-  expect(host.querySelector("[data-primary-action]")).toBeNull();
-  await act(async () => host.querySelector<HTMLButtonElement>('button[aria-pressed]')!.click());
-  await click("记得"); expect(value.submissions).toHaveLength(1); expect(host.textContent).toContain(`正面 ${nextId}`);
+  expect(host.querySelectorAll("[data-primary-action]")).toHaveLength(1);
+  await click("翻面核对"); await click("记得");
+  expect(value.submissions).toHaveLength(0);
+  await click("保存回忆情况");
+  expect(value.submissions).toHaveLength(1); expect(host.textContent).toContain(`正面 ${nextId}`);
 });
+it("preserves the hint on only its own card across a reload and navigation, and records it as assisted", async () => {
+  const value = api(); await render(value.client, false);
+  const key = (key: string) => act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })); });
+  await key("h");
+  expect(host.textContent).toContain("答案形态");
+  expect(host.textContent).not.toContain("秘密背面");
+  await key("h");
+  await act(async () => root.render(null));
+  await render(value.client, true);
+  await key("j");
+  await click("翻面核对"); await key("3");
+  expect(value.submissions).toHaveLength(0);
+  await click("保存回忆情况");
+  await click("翻面核对"); await key("3"); await click("保存回忆情况");
+  expect(value.submissions.map(input => gradeReviewRequestSchema.parse(input))).toMatchObject([
+    { cardId: nextId, assisted: false }, { cardId: id, assisted: true },
+  ]);
+});
+
 it("keeps unclassified cards in the original classification branch", async () => {
   const value = api([item(id, [])]); await render(value.client);
   expect(host.querySelector("[data-primary-action]")).toBeNull(); expect(button("题目：做新变式")).toBeTruthy(); expect(button("定义或术语：翻卡回忆")).toBeTruthy();

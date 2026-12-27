@@ -55,7 +55,7 @@ export function ReviewView({ api: supplied, embedded = false, onPendingCountChan
     {state.kind === "loading" ? <p role="status" className="text-sm text-text-2">正在读取待审核建议…</p> : null}
     {state.kind === "loggedOut" ? <><EmptyState title="尚未登录" description="登录后查看属于你的待审核建议。" /><Link href="/login" className={secondaryButtonClass}>去登录</Link></> : null}
     {state.kind === "error" ? <div role="alert" className="space-y-2"><p className="text-sm text-danger">建议暂时无法读取：{state.message}</p><p className="text-xs text-text-2">读取失败不表示没有待审核建议；已有输入不会被清空。</p></div> : null}
-    {state.kind === "ready" && state.items.length === 0 ? <p className="text-sm text-text-3">目前没有需要确认的建议。</p> : null}
+    {!embedded && state.kind === "ready" && state.items.length === 0 ? <p className="text-sm text-text-3">目前没有需要确认的建议。</p> : null}
     {state.kind !== "loggedOut" && state.items.length > 0 ? <ul className="mx-auto max-w-4xl divide-y divide-line border-y border-line" aria-label="待审核建议">{state.items.map((item) => <ReviewCard key={reviewItemKey(item)} item={item} actions={actions} conversationApi={conversationApi} onDecision={outcome => decided(item, outcome)} />)}</ul> : null}
     </div>
   </section>;

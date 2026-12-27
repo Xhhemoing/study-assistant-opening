@@ -148,11 +148,11 @@ describe("one-click model setup", () => {
     expect(html).not.toContain("连接成功");
   });
   it("summarizes the default model on the ordinary page without listing every task or hiding configuration gaps", () => {
-    const render = (data: OpeningAiSettingsResponse) => renderToStaticMarkup(createElement(QuickSetupResult, { data, basePath: "/opening/settings" }));
+    const render = (data: OpeningAiSettingsResponse) => renderToStaticMarkup(createElement(QuickSetupResult, { data }));
     const html = render(setupResult);
     expect(html).toContain("默认模型：Model（model）");
     expect(html).toContain("部分功能还需补充配置");
-    expect(html).toContain('href="/opening/settings/advanced"');
+    expect(html).toContain('href="/opening/settings/ai"');
     expect(html).not.toContain("音视频转写");
     expect(html).not.toContain("配置已就绪");
     expect(html).not.toContain("连接成功");

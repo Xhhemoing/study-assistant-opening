@@ -9,6 +9,30 @@ import { getCohortReportSummary, resetCohortStoreForTests, resolvePartnerProfile
 
 vi.mock("../share/poster", () => ({ buildWechatPosterPngDataUrl: () => "" }));
 
+it.each([true, false])("distinguishes local grading from a cohort receipt (accepted=%s)", async accepted => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const ref = "club_408receiptqa";
+  resetCohortStoreForTests();
+  const send = vi.fn(async (path: string, init: RequestInit) =>
+    accepted ? POST(new Request("https://example.test" + path, init)) : Response.json({ ok: false }));
+  vi.stubGlobal("fetch", send);
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<PartnerGauntletSheet entry="/login" partner={resolvePartnerProfile(ref)} />));
+    for (const key of ["step", "reason"]) act(() => host.querySelector<HTMLInputElement>(`input[name="gauntlet-${key}"][value="${key === "step" ? 2 : 1}"]`)!.click());
+    expect(send).not.toHaveBeenCalled();
+    await act(async () => Array.from(host.querySelectorAll("button")).find(b => b.textContent?.includes("看这题死在哪"))!.click());
+    expect(host.textContent).toContain("120ns");
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(getCohortReportSummary(ref).questionStats).toMatchObject(accepted ? [{ challengeId: "os_vm_tlb", attempts: 1, trappedCount: 0 }] : []);
+    expect(host.textContent?.includes("未确认计入")).toBe(!accepted);
+    expect(send.mock.calls[0]![1].keepalive).toBe(true);
+  } finally {
+    act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); resetCohortStoreForTests();
+  }
+});
+
 it.each(["math_finals", "cs408_finals"] as const)("%s cannot reward one repeated reason position", async pack => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const host = document.createElement("div");
@@ -73,7 +97,7 @@ it("PartnerGauntletSheet forwards locale=en to PublicTopBar menu and studio CTA 
   try {
     await act(async () => root.render(<PartnerGauntletSheet entry="/register" partner={resolvePartnerProfile(null)} locale="en" />));
     const desktop = [...host.querySelectorAll('[data-testid="public-top-bar-menu"] a[href]')].map(a => a.getAttribute("href"));
-    expect(desktop).toEqual(["today", "explore", "review", "library", "agent"].map(tab => `/try?studio=1&tab=${tab}&lang=en`));
+    expect(desktop).toEqual(["today", "courses", "agent", "library", "review"].map(tab => `/opening/${tab}?lang=en`));
     expect(host.querySelector('a[href="/try?studio=1&lang=en"]')).not.toBeNull();
   } finally {
     act(() => root.unmount()); host.remove(); vi.unstubAllGlobals();

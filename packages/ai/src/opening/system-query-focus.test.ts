@@ -2,6 +2,13 @@ import { expect, it } from "vitest";
 import { previousRecordQuestion } from "@aistudy/contracts";
 import { selectSystemQuery } from "./system-query-focus";
 
+it("treats the latest attempt as an ordering request, without accepting unsupported date ranges", () => {
+  const ask = (q: string) => selectSystemQuery(q, undefined, "2026-12-26");
+  expect(ask("请根据这门课里最近的矩阵标量乘法作答，用两句话告诉我上次是否独立答对，接下来该怎么练。没有可核实的记录就说不知道，不要猜。")).toMatchObject({ invalidDate: false, dateExplicit: false });
+  expect(ask("我最近三天的作答情况怎么样？").invalidDate).toBe(true);
+  expect(ask("最近的计划有哪些？").invalidDate).toBe(true);
+});
+
 it("does not split a user's compound question into separate history turns", () => {
   const prior = previousRecordQuestion([{ role: "user", text: "高数进度怎么样；当前任务有哪些" }]);
   expect(selectSystemQuery("刷新", prior, "2026-10-19")).toMatchObject({

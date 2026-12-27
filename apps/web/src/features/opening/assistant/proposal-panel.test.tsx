@@ -24,7 +24,7 @@ it("shows only the requested conversation's cards and links every decision to th
     await act(async () => root.render(<ConversationProposals api={{ listPendingAssistantProposals: list } as unknown as OpeningApi} conversationId="conversation-a" />));
     expect(list).toHaveBeenCalledWith({ conversationId: "conversation-a" });
     expect(host.textContent).toContain("分步示例");
-    expect(host.querySelector('a[href="/opening/suggestions"]')).not.toBeNull();
+    expect(host.querySelector('a[href="/opening/agent?panel=suggestions"]')).not.toBeNull();
     expect(host.querySelector("form")).toBeNull();
     expect([...host.querySelectorAll("button")].some(button => /接受|不采用|准备建议/.test(button.textContent ?? ""))).toBe(false);
     await act(async () => [...host.querySelectorAll("button")].find(button => button.textContent === "读取更多建议")!.click());

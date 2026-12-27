@@ -27,7 +27,7 @@ it("retains a failed photo and text, blocks incomplete attachment sends, and res
   const api = {} as OpeningApi;
   function Parent() {
     const [blocked, setBlocked] = useState(false);
-    return <Composer questionMode startMode draft="请保留我的问题" sendDisabled={blocked} onDraftChange={() => undefined} onSubmit={submitted}
+    return <Composer questionMode draft="请保留我的问题" sendDisabled={blocked} onDraftChange={() => undefined} onSubmit={submitted}
       attachments={<StartUploads api={api} sources={[]} courseId={null} onBusyChange={setBlocked} onUploaded={uploaded} />} />;
   }
   await act(async () => root.render(<Parent />));

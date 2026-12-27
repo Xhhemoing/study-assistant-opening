@@ -250,6 +250,8 @@ export const compiledExplanationContractSchema = z
     requiresFullBufferBeforeFlush: z.boolean(),
     maxCallouts: z.number().int().min(0).max(3),
     maxCharBudget: z.number().int().min(120).max(2400),
+    maxSentences: z.number().int().min(1).max(5).optional(),
+    reviewReasoning: z.boolean().optional(),
     activeRuleLabels: z.array(z.string().min(1).max(80)).max(12),
     spoilerForbiddenTokens: z.array(z.string().min(1).max(120)).max(12).optional(),
   })

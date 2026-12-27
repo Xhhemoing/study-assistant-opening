@@ -18,7 +18,7 @@ import {
   type WorkspaceEntry,
 } from "./settings-shared";
 
-export function AdvancedSettingsView({ basePath = "/settings", embedded = false }: { basePath?: string; embedded?: boolean } = {}) {
+export function AdvancedSettingsView({ embedded = false }: { embedded?: boolean } = {}) {
   const container = useRef<HTMLDivElement>(null);
   useSettingsAnchorReveal(container);
   const [defaultEntry, setDefaultEntry] = useState<WorkspaceEntry | null>(null);
@@ -68,11 +68,12 @@ export function AdvancedSettingsView({ basePath = "/settings", embedded = false 
       {!embedded ? <PageHeading
         title="高级设置"
         description="每日额度与 AI 模型、默认入口、计划自主权、导出与备份。学习闭环相关项在主设置页。"
-        action={<Link className={ui.quiet} href={basePath}><ArrowLeft aria-hidden="true" size={14} />返回设置</Link>}
+        action={<Link className={ui.quiet} href="/opening/settings"><ArrowLeft aria-hidden="true" size={14} />返回设置</Link>}
       /> : null}
       <div className={embedded ? "space-y-6" : "mx-auto max-w-4xl space-y-6 px-5 py-5"}>
-        <AiSettingsPanel basePath={basePath} />
-        {basePath === "/opening/settings" ? <><PlanFeedbackPanel /><LoopMetricsPanel api={createOpeningApi()} /></> : null}
+        <AiSettingsPanel />
+        <PlanFeedbackPanel />
+        <LoopMetricsPanel api={createOpeningApi()} />
         {error ? (
           <div className="flex flex-wrap items-center gap-3 rounded-md border border-danger bg-surface p-3" role="alert">
             <p className="text-sm text-danger">{error}</p>
@@ -131,7 +132,7 @@ export function AdvancedSettingsView({ basePath = "/settings", embedded = false 
             </div>
             <div className="space-y-3">
               <p className="text-sm leading-7 text-text-2">Markdown / Anki 导出便于在别处使用；原生备份可恢复笔记、课程、卡片等原生数据，不包含材料原件、助理对话与练习进度。具体范围见导出与备份页。</p>
-              <Link className={ui.secondary} href={`${basePath}/export`}>打开导出与备份</Link>
+              <Link className={ui.secondary} href="/opening/settings/export">打开导出与备份</Link>
             </div>
           </section>
         </details>

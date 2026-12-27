@@ -1,7 +1,7 @@
 import type { SpanTeachingMode, StudySessionIntent } from "@aistudy/contracts";
 import { createSpanTeachingSequence } from "@aistudy/domain";
 
-/** Lesson steps: the teaching sequence plus the server-issued reserved item. Shared by the legacy lesson and the v2 session. */
+/** Lesson steps: the teaching sequence plus the server-issued reserved item. */
 export function spanLessonMoves(mode: SpanTeachingMode, repair = false) {
   const sequence = createSpanTeachingSequence(mode);
   const moves = [...sequence, { ...sequence[sequence.length - 1]!, id: `${mode}-reserved`, presentation: { kind: "independent_item" as const, instructions: "离开示范，用服务器发放的保留题检查" } }];

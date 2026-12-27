@@ -7,8 +7,8 @@ describe("global assistant entry", () => {
   it("preserves material version, selection and return address through the old route", () => {
     const query = { source: id, version: "0", page: "3", fragment: "α + β", returnTo: `/opening/library?source=${id}&version=0&page=3` };
     const redirect = assistantRedirect(query);
-    expect(redirect).toMatch(/^\/opening\/today\?source=/);
-    expect(new URL(redirect, "https://study.invalid").searchParams.get("ai")).toBe("1");
+    expect(redirect).toMatch(/^\/opening\/agent\?source=/);
+    expect(new URL(redirect, "https://study.invalid").searchParams.has("ai")).toBe(false);
     const entry = assistantEntry(redirect);
     expect(entry.context).toMatchObject({ sourceId: id, sourceVersion: 0, page: 3, fragment: "α + β", returnTo: query.returnTo });
     expect(entry.fresh).toBe(true);
@@ -25,7 +25,9 @@ describe("global assistant entry", () => {
       fragment: "判别式有什么作用？\n参考内容：判断实根的个数。",
       returnTo,
     };
-    const entry = assistantEntry(studyConversationHref(context));
+    const href = studyConversationHref(context);
+    expect(new URL(href, "https://study.invalid").pathname).toBe("/opening/agent");
+    const entry = assistantEntry(href);
     expect(entry.error).toBeUndefined();
     expect(entry.context).toEqual(context);
     expect(entry.fresh).toBe(true);

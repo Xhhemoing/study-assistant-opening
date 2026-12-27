@@ -57,7 +57,7 @@ export function TodayProgress({ api, timeZone, reloadToken, decision }: {
   const reviewTasks = groupReviewTasks(progress?.tasks ?? [], Date.now());
   const taskRows = (tasks: TaskItem[]) => <ul className="divide-y divide-line" aria-label="今日待办">{tasks.map(task => {
     const retest = task.retest ? reviewTasks.ready.find(item => item.task.id === task.id) : null;
-    const href = task.retest ? retest?.href : task.courseId ? `${courseStudyHref(task.courseId)}?task=${encodeURIComponent(task.id)}` : `/opening/settings/planning?task=${encodeURIComponent(task.id)}`;
+    const href = task.retest ? retest?.href : task.courseId ? `${courseStudyHref(task.courseId)}?task=${encodeURIComponent(task.id)}` : `/opening/settings/learning?planning=1&task=${encodeURIComponent(task.id)}`;
     return <li key={task.id} className="space-y-2 py-3.5 first:pt-2.5 last:pb-1">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <p className="text-sm font-medium text-text">{task.title}</p>

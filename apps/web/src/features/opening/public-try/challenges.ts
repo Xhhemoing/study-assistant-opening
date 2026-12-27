@@ -286,18 +286,31 @@ export const TRY_GAUNTLET_PACKS = {
   math_finals: {
     id: "math_finals",
     title: "高数期末保命 · 27考研寒假摸底 3 题排雷",
+    enTitle: "Calculus Finals · 3 Derivation Traps",
     shortLabel: "高数必挂 3 题",
+    enShortLabel: "Calculus 3 Traps",
     challengeIds: ["limit", "equiv_sub", "var_limit_deriv"] as const,
+  },
+  linalg_calculus: {
+    id: "linalg_calculus",
+    title: "线代与积分 · 概念前提 3 题排雷",
+    enTitle: "Linear Algebra & Integrals · 3 Premise Traps",
+    shortLabel: "线代与积分 3 题",
+    enShortLabel: "LinAlg & Integrals",
+    challengeIds: ["matrix", "integral", "limit"] as const,
   },
   cs408_finals: {
     id: "cs408_finals",
     title: "计算机 408 · 操作系统与计网期末 3 题排雷",
+    enTitle: "CS Systems & Networks · 3 Core Traps",
     shortLabel: "408 必挂 3 题",
+    enShortLabel: "CS Systems 3 Traps",
     challengeIds: ["os_vm_tlb", "os_deadlock", "tcp_ssthresh"] as const,
   },
 } as const;
 
 export type GauntletPackKey = keyof typeof TRY_GAUNTLET_PACKS;
+export const GAUNTLET_PACK_KEYS = ["math_finals", "linalg_calculus", "cs408_finals"] as const satisfies readonly GauntletPackKey[];
 
 export function isGauntletPackKey(value: unknown): value is GauntletPackKey {
   return typeof value === "string" && Object.hasOwn(TRY_GAUNTLET_PACKS, value);

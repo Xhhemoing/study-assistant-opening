@@ -38,11 +38,17 @@ export function hasOpeningSpanCourseBinding(goal: unknown, intent?: unknown): bo
 
 /** Read current owned goal/requirement/catalogue/source authority, not client labels or protocol prefixes. */
 export async function readOpeningSpanCourseScope(db: Db, scope: Scope, binding: SpanCourseBinding) {
-  const [row] = await db`SELECT r.* FROM course_requirements r
+  return (await readBoundRequirements(db, scope, binding)).current;
+}
+
+async function readBoundRequirements(db: Db, scope: Scope, binding: SpanCourseBinding) {
+  const ids = binding.returnTarget ? [binding.requirement.id, binding.returnTarget.id] : [binding.requirement.id];
+  const rows = await db`SELECT r.* FROM course_requirements r
     JOIN courses c ON c.id=r.course_id AND c.workspace_id=r.workspace_id AND c.archived_at IS NULL
     JOIN workspaces w ON w.id=r.workspace_id AND w.owner_user_id=r.owner_user_id
-    WHERE r.id=${binding.requirement.id} AND r.course_id=${binding.courseId}
+    WHERE r.id=ANY(${ids}::uuid[]) AND r.course_id=${binding.courseId}
       AND r.workspace_id=${scope.workspaceId} AND r.owner_user_id=${scope.ownerUserId}`;
+  const row = rows.find(r => r.id === binding.requirement.id);
   if (!row) throw conflict();
   const parsed = courseRequirementSchema.safeParse({ id: row.id, courseId: row.course_id, stableSkillId: row.stable_skill_id,
     knowledgeNodeId: row.knowledge_node_id, requirementKey: row.requirement_key, title: row.title, position: Number(row.position),
@@ -57,30 +63,32 @@ export async function readOpeningSpanCourseScope(db: Db, scope: Scope, binding: 
   if (!isDeepStrictEqual(identity, binding.requirement) || requirement.lifecycle !== "active" || !requirement.approvedAt
     || !allowedExerciseKeys || !goal || goal.revision !== binding.goalRevision || !["active", "maintenance", "reduced"].includes(goal.lifecycle)
     || !goal.courseIds.includes(binding.courseId) || requirement.goalIds.length && !requirement.goalIds.includes(goal.id)) throw conflict();
-  const sources = await db`SELECT s.id,s.version FROM opening_sources s JOIN course_asset_memberships m
+  const targetRow = binding.returnTarget && rows.find(r => r.id === binding.returnTarget?.id);
+  const target = targetRow ? mapCourseRequirement(targetRow) : null;
+  const sourceIds = [...new Set([...requirement.sourceRefs, ...(target?.sourceRefs ?? [])].map(ref => ref.sourceId))];
+  // Both checks use the exact versions from one read. A source without a usable chunk stays unavailable.
+  const inventory = await db`SELECT s.id,s.version,ch.id AS chunk_id,ch.page FROM opening_sources s JOIN course_asset_memberships m
     ON m.workspace_id=s.workspace_id AND m.asset_id=s.id AND m.asset_type='source' AND m.course_id=${binding.courseId}
+    JOIN opening_source_chunks ch ON ch.source_id=s.id AND ch.source_version=s.version
+      AND (length(btrim(ch.text))>0 OR ch.image_object_key IS NOT NULL)
     WHERE s.workspace_id=${scope.workspaceId} AND s.upload_state='uploaded' AND s.parse_state='ready'
+      AND s.id=ANY(${sourceIds}::uuid[])
       AND (m.purpose IS NULL OR m.purpose='teaching')
       AND NOT EXISTS(SELECT 1 FROM opening_privacy_exclusions e WHERE e.workspace_id=s.workspace_id AND e.source_id=s.id)`;
-  const chunks = await db`SELECT ch.id,ch.source_id,ch.source_version,ch.page FROM opening_source_chunks ch
-    WHERE ch.source_id=ANY(${sources.map(s => String(s.id))}::uuid[])
-      AND (length(btrim(ch.text))>0 OR ch.image_object_key IS NOT NULL)`;
-  if (!courseRequirementSourcesAvailable(requirement, new Map(sources.map(s => [String(s.id), Number(s.version)])),
-    chunks.map(ch => ({ id: String(ch.id), sourceId: String(ch.source_id), sourceVersion: Number(ch.source_version), page: ch.page == null ? null : Number(ch.page) })))) throw conflict();
+  const sources = new Map(inventory.map(s => [String(s.id), Number(s.version)]));
+  const chunks = inventory.map(s => ({ id: String(s.chunk_id), sourceId: String(s.id),
+    sourceVersion: Number(s.version), page: s.page == null ? null : Number(s.page) }));
+  if (!courseRequirementSourcesAvailable(requirement, sources, chunks)) throw conflict();
   if (binding.returnTarget) {
-    const [targetRow] = await db`SELECT * FROM course_requirements WHERE id=${binding.returnTarget.id}
-      AND course_id=${binding.courseId} AND workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId}`;
-    const target = targetRow ? mapCourseRequirement(targetRow) : null;
     const expected = target && { id: target.id, revision: target.revision, stableSkillId: target.stableSkillId, requirementKey: target.requirementKey };
     if (!target || !isDeepStrictEqual(expected, binding.returnTarget) || target.lifecycle !== "active" || !target.approvedAt
       || target.goalIds.length && !target.goalIds.includes(goal.id) || !target.prerequisiteIds.includes(requirement.id)
       || binding.relationSource !== "confirmed_course_requirement")
       throw Object.assign(conflict(), { reasonCode: "SPAN_PREREQUISITE_RELATION_CHANGED" });
-    if (!courseRequirementSourcesAvailable(target, new Map(sources.map(s => [String(s.id), Number(s.version)])),
-      chunks.map(ch => ({ id: String(ch.id), sourceId: String(ch.source_id), sourceVersion: Number(ch.source_version), page: ch.page == null ? null : Number(ch.page) }))))
+    if (!courseRequirementSourcesAvailable(target, sources, chunks))
       throw Object.assign(conflict(), { reasonCode: "SPAN_PREREQUISITE_SOURCE_UNAVAILABLE" });
   }
-  return { requirement, goal, allowedExerciseKeys };
+  return { current: { requirement, goal, allowedExerciseKeys }, targetRefs: target?.sourceRefs ?? [] };
 }
 
 /** Execution reader. No chooser, writes, history backfill, or fallback to a different identity. */
@@ -122,11 +130,9 @@ export async function readOpeningSpanCourseBinding(db: Db, scope: Scope, activit
       || !isDeepStrictEqual(captured.courseRoute, route.data) || captured.sessionId !== activity.session_id
       || !isDeepStrictEqual(captured.sourceIds, activity.source_ids) || !isDeepStrictEqual(activity.source_ids, activity.session_source_ids))
       throw Object.assign(conflict(), { reasonCode: "SPAN_PREREQUISITE_RECEIPT_MISMATCH" });
-    const current = await readOpeningSpanCourseScope(db, scope, binding);
+    const { current, targetRefs } = await readBoundRequirements(db, scope, binding);
     const expectedSources = [...new Set(current.requirement.sourceRefs.map(ref => ref.sourceId))].sort();
-    const [target] = await db`SELECT source_refs FROM course_requirements WHERE id=${binding.returnTarget.id}
-      AND workspace_id=${scope.workspaceId} AND owner_user_id=${scope.ownerUserId} AND course_id=${binding.courseId}`;
-    const refs = [...current.requirement.sourceRefs, ...(target?.source_refs as typeof current.requirement.sourceRefs ?? [])];
+    const refs = [...current.requirement.sourceRefs, ...targetRefs];
     const versions = Object.fromEntries(refs.map(ref => [ref.sourceId, [ref.sourceVersion]]));
     if (!isDeepStrictEqual(expectedSources, activity.source_ids) || !isDeepStrictEqual(receipt.sourceVersions, versions)) throw conflict();
     if (options.lockSources) {

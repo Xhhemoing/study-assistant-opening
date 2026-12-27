@@ -178,9 +178,12 @@ export async function transcribeWorkbenchBlindPhoto(
       gatewayRes.source === "vision_gateway" &&
       (gatewayRes.steps.length > 0 || gatewayRes.finalAnswer.length > 0);
 
+    let passStatus = quota.status;
     if (!succeeded && quota.newlyReserved) {
-      // Never permanently burn a learner's free 3-photo trial slot when VLM was unavailable or budget-blocked!
-      await releaseQuota(sql, scope.workspaceId, serverDigest).catch(() => undefined);
+      // Report the balance after releasing this reservation. Other photos may
+      // have completed concurrently, so the pre-release count is stale.
+      await releaseQuota(sql, scope.workspaceId, serverDigest);
+      passStatus = await (deps.inspectPass ?? inspectWorkspaceSprintPass)(sql, scope.workspaceId);
     }
 
     if (gatewayRes.blockedReason === "monthly_firewall" || gatewayRes.blockedReason === "daily_budget") {
@@ -190,9 +193,9 @@ export async function transcribeWorkbenchBlindPhoto(
           ok: false,
           code: "FIREWALL_CAP",
           message: "当前周期视觉盲认额度已达上限，可在冲刺卡面板续期或直接在照片下方填写关键步骤。",
-          passStatus: quota.status,
-          checkoutUrl: quota.status.checkoutUrl,
-          contactWechat: quota.status.contactWechat,
+          passStatus,
+          checkoutUrl: passStatus.checkoutUrl,
+          contactWechat: passStatus.contactWechat,
         },
       };
     }
@@ -210,7 +213,7 @@ export async function transcribeWorkbenchBlindPhoto(
           ok: true,
           source: "vision_gateway",
           ...payload,
-          passStatus: quota.status,
+          passStatus,
         },
       };
     }
@@ -223,7 +226,7 @@ export async function transcribeWorkbenchBlindPhoto(
         steps: [],
         finalAnswer: "",
         uncertainties: ["当前未检出自动视觉转写结果，请直接在照片下方填写关键化简步后做规则排错。"],
-        passStatus: quota.status,
+        passStatus,
       },
     };
   })();

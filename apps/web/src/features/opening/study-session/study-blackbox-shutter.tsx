@@ -6,48 +6,61 @@ type ShutterStatus = "ready" | "uploading" | "sent" | "expired" | "error";
 
 const MAX_DATA_URL_LEN = 960_000;
 const MAX_DIMENSION = 1600;
+const COMPACT_MAX_DIMENSION = 1200;
 
-async function readFileAsBoundedImage(file: File): Promise<{ dataUrl: string; width: number; height: number }> {
-  const rawUrl = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
-    reader.onerror = () => reject(new Error("无法读取所选照片"));
-    reader.readAsDataURL(file);
-  });
+function createUploadRequestId(): string {
+  return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
 
-  if (typeof Image === "undefined" || typeof document === "undefined") {
-    return { dataUrl: rawUrl, width: 1200, height: 1600 };
-  }
+function encodeScaledJpeg(
+  img: HTMLImageElement,
+  maxDimension: number,
+  quality: number,
+): { dataUrl: string; width: number; height: number } | null {
+  const naturalW = img.naturalWidth || 1200;
+  const naturalH = img.naturalHeight || 1600;
+  const scale = Math.min(1, maxDimension / Math.max(naturalW, naturalH));
+  const width = Math.max(16, Math.round(naturalW * scale));
+  const height = Math.max(16, Math.round(naturalH * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.drawImage(img, 0, 0, width, height);
+  const dataUrl = canvas.toDataURL("image/jpeg", quality);
+  canvas.width = 0;
+  canvas.height = 0;
+  return { dataUrl, width, height };
+}
 
+export async function readFileAsBoundedImage(file: File): Promise<{ dataUrl: string; width: number; height: number }> {
+  const url = URL.createObjectURL(file);
   try {
     const img = await new Promise<HTMLImageElement>((resolve, reject) => {
       const el = new Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error("图片解码失败"));
-      el.src = rawUrl;
+      const timer = window.setTimeout(() => reject(new Error("图片解码超时")), 2500);
+      el.onload = () => {
+        window.clearTimeout(timer);
+        resolve(el);
+      };
+      el.onerror = () => {
+        window.clearTimeout(timer);
+        reject(new Error("图片解码失败"));
+      };
+      el.src = url;
     });
-    const naturalW = img.naturalWidth || 1200;
-    const naturalH = img.naturalHeight || 1600;
-    const scale = Math.min(1, MAX_DIMENSION / Math.max(naturalW, naturalH));
-    const width = Math.max(16, Math.round(naturalW * scale));
-    const height = Math.max(16, Math.round(naturalH * scale));
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) {
-      return { dataUrl: rawUrl, width, height };
-    }
-    ctx.drawImage(img, 0, 0, width, height);
-    let dataUrl = canvas.toDataURL("image/jpeg", 0.82);
-    if (dataUrl.length > MAX_DATA_URL_LEN) {
-      dataUrl = canvas.toDataURL("image/jpeg", 0.62);
-    }
-    canvas.width = 0;
-    canvas.height = 0;
-    return { dataUrl, width, height };
-  } catch {
-    return { dataUrl: rawUrl, width: 1200, height: 1600 };
+    const firstPass = encodeScaledJpeg(img, MAX_DIMENSION, 0.82);
+    if (!firstPass) throw new Error("无法处理照片");
+    if (firstPass.dataUrl.length <= MAX_DATA_URL_LEN) return firstPass;
+    const secondPass = encodeScaledJpeg(img, MAX_DIMENSION, 0.62);
+    if (secondPass && secondPass.dataUrl.length <= MAX_DATA_URL_LEN) return secondPass;
+    const compactPass = encodeScaledJpeg(img, COMPACT_MAX_DIMENSION, 0.55);
+    return compactPass ?? secondPass ?? firstPass;
+  } finally {
+    URL.revokeObjectURL(url);
   }
 }
 
@@ -58,42 +71,57 @@ async function readFileAsBoundedImage(file: File): Promise<{ dataUrl: string; wi
 export function StudyBlackboxShutter({ token }: { token: string }) {
   const [status, setStatus] = useState<ShutterStatus>("ready");
   const [message, setMessage] = useState<string>("");
+  const [lastAttempt, setLastAttempt] = useState<{
+    token: string; uploadRequestId: string; imageDataUrl: string; imageWidth: number; imageHeight: number;
+  } | null>(null);
 
-  async function handleCapture(file: File) {
+  async function handleCapture(file?: File) {
     setStatus("uploading");
-    setMessage("正在直传草稿到桌面端…");
-    try {
-      const prepared = await readFileAsBoundedImage(file);
-      if (!/^data:image\/(?:jpeg|png|webp);base64,/i.test(prepared.dataUrl) || prepared.dataUrl.length > 1_000_000) {
+    setMessage("正在发送草稿…");
+    let attempt = lastAttempt;
+    if (file) {
+      setLastAttempt(null);
+      try {
+        const { dataUrl, width, height } = await readFileAsBoundedImage(file);
+        if (!dataUrl.startsWith("data:image/jpeg;base64,") || dataUrl.length > MAX_DATA_URL_LEN) {
+          setStatus("error");
+          setMessage("照片太大，请靠近纸面重拍。");
+          return;
+        }
+        if (attempt?.token !== token || attempt.imageDataUrl !== dataUrl) {
+          attempt = { token, uploadRequestId: createUploadRequestId(), imageDataUrl: dataUrl, imageWidth: width, imageHeight: height };
+        }
+        setLastAttempt(attempt);
+      } catch {
         setStatus("error");
-        setMessage("请拍摄清晰的 PNG/JPG/WebP 纸面照片，若体积过大请靠近纸面重拍。");
+        setMessage("读不出这张照片，请重新拍照或选择 JPG、PNG、WebP 图片。");
         return;
       }
-      const uploadRequestId =
-        typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-          ? crypto.randomUUID()
-          : `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    }
+    if (!attempt || attempt.token !== token) { setStatus("ready"); setMessage(""); return; }
+    // A lost response may follow a successful upload. Retrying must send the same
+    // request ID and bytes, without requiring another trip through the camera.
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 25_000);
+    try {
       const response = await fetch("/api/opening/practice/workbench/qr", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          token,
-          uploadRequestId,
-          imageDataUrl: prepared.dataUrl,
-          imageWidth: prepared.width,
-          imageHeight: prepared.height,
-        }),
+        signal: controller.signal,
+        body: JSON.stringify(attempt),
       });
       const body = (await response.json().catch(() => null)) as { status?: string; error?: string } | null;
       if (response.ok && body?.status === "ready") {
+        setLastAttempt(null);
         setStatus("sent");
-        setMessage("草稿已直传桌面端。手机端不显示对错与解析，现在可以锁屏继续做纸面套题。");
+        setMessage("手机端不显示对错与解析。回到电脑就能看到这张照片。");
         if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
           navigator.vibrate(40);
         }
         return;
       }
       if (body?.status === "expired" || body?.status === "stale") {
+        setLastAttempt(null);
         setStatus("expired");
         setMessage("本次直传连接已失效或已被使用，请在桌面学习台重新发起扫码。");
         return;
@@ -102,17 +130,19 @@ export function StudyBlackboxShutter({ token }: { token: string }) {
       setMessage(body?.error ?? "上传未成功，请检查网络后重试。");
     } catch {
       setStatus("error");
-      setMessage("照片未能送达桌面端，请重试或改在桌面端选图。");
+      setMessage("还没有收到桌面端的确认，检查网络后可以重传这张照片。");
+    } finally {
+      window.clearTimeout(timeout);
     }
   }
 
   return (
     <main className="flex min-h-screen flex-col items-center justify-center bg-ink px-6 py-10 text-on-ink">
       <div className="w-full max-w-sm space-y-6 text-center" data-testid="study-blackbox-shutter">
-        <p className="text-meta tracking-wide opacity-75">AIstudy · 自习室只写暗箱</p>
+        <p className="text-meta tracking-wide opacity-75">学页 · 纸面草稿</p>
         <h1 className="font-serif text-2xl font-semibold">拍下纸面草稿，直传桌面学习台</h1>
         <p className="text-sm leading-relaxed opacity-80">
-          手机仅负责拍照入队，不会弹出答案、批改或多余信息，避免打断纸笔思考。
+          手机只传照片。回到电脑核对步骤，再交卷。
         </p>
 
         {status === "sent" ? (
@@ -120,9 +150,14 @@ export function StudyBlackboxShutter({ token }: { token: string }) {
             <p className="font-semibold">已送达桌面端</p>
             <p className="mt-2 opacity-85">{message}</p>
           </div>
+        ) : status === "expired" ? (
+          <div role="alert" data-testid="shutter-expired-card" className="rounded-card border border-line bg-surface/10 p-5 text-sm leading-relaxed">
+            <p className="font-semibold">连接已失效</p>
+            <p className="mt-2 opacity-85">{message}</p>
+          </div>
         ) : (
           <label className="flex min-h-14 w-full cursor-pointer items-center justify-center rounded-ctl border border-line bg-surface px-5 py-4 text-base font-semibold text-ink transition-opacity hover:opacity-90">
-            {status === "uploading" ? "正在直传草稿…" : "打开相机拍下草稿"}
+            {status === "uploading" ? "正在直传草稿…" : status === "error" ? "重新选择并直传草稿" : "打开相机拍下草稿"}
             <input
               type="file"
               accept="image/*"
@@ -138,8 +173,12 @@ export function StudyBlackboxShutter({ token }: { token: string }) {
           </label>
         )}
 
-        {message && status !== "sent" ? (
-          <p role="status" className="text-xs leading-relaxed opacity-85">
+        {status === "error" && lastAttempt?.token === token && (
+          <button type="button" className="min-h-12 w-full rounded-ctl border border-line px-4 font-semibold"
+            onClick={() => void handleCapture()}>重传这张照片</button>
+        )}
+        {message && status !== "sent" && status !== "expired" ? (
+          <p role="alert" className="text-xs leading-relaxed opacity-85">
             {message}
           </p>
         ) : null}

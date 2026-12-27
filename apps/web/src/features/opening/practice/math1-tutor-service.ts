@@ -76,6 +76,7 @@ export async function askMath1LiveTutor(input: {
     operationId: `math1:${input.task}:${crypto.randomUUID()}`,
     systemPrompt: systemPromptForMath1Task(input.task),
     userPrompt,
+    learnerQuestion: input.question,
     maxOutputTokens: input.task === "tutor.explain" ? 1100 : 750,
     timeoutMs: 35_000,
     explanationContract: prepared.contract,

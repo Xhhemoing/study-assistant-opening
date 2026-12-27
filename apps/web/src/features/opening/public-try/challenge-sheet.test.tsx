@@ -212,6 +212,19 @@ it("formats concise spoiler-free Chinese diagnosis card text", () => {
   expect(text).toContain("https://aistudy.example/try?challenge=os_vm_tlb");
 });
 
+it("only supersedes a previous handoff after submitting a deep-linked question, even if issuance fails", async () => {
+  const old = JSON.stringify({ challenge: "limit", step: 0, settled: true });
+  window.sessionStorage.setItem(handoffStorageKey, old);
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("{}", { status: 503 })));
+  render("/login", { initialChallengeId: "os_vm_tlb" });
+  expect(window.sessionStorage.getItem(handoffStorageKey)).toBe(old);
+  click(radio("step", 0));
+  click(radio("reason", 0));
+  await act(async () => button("核对答案").click());
+  expect(JSON.parse(window.sessionStorage.getItem(key)!)).toEqual({ challenge: "os_vm_tlb", step: 0, reason: 0 });
+  expect(window.sessionStorage.getItem(handoffStorageKey)).toBeNull();
+});
+
 it("requests and stores signed handoff on incorrect answers, and clears it on correct answers or restart", async () => {
   const fetchMock = vi.fn().mockResolvedValue(
     new Response(JSON.stringify({ receipt: "signed.handoff-1" }), { status: 201 }),

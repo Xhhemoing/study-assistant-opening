@@ -37,6 +37,7 @@ describe("HomePage unified server entry routing", () => {
     ["explore", "/opening/agent"],
     ["library", "/opening/library?tab=notes"],
     [null, "/opening/today"],
+    [undefined, "/opening/today"],
   ])("maps authenticated defaultEntry=%s to %s across all environments", async (entry, expected) => {
     mocks.getWorkspacePreferenceForPrincipal.mockResolvedValueOnce(entry);
     await expect(HomePage({ searchParams: Promise.resolve({}) })).rejects.toThrow(`REDIRECT:${expected}`);
@@ -59,6 +60,15 @@ describe("HomePage unified server entry routing", () => {
     await expect(
       HomePage({ searchParams: Promise.resolve({ ref: "club_math", lang: "en", unsafe: "ignored" }) }),
     ).rejects.toThrow("REDIRECT:/try?ref=club_math&lang=en");
+  });
+
+  it.each([
+    [{ mode: "cs408", lang: "en" }, "/opening/practice?discipline=cs408&lang=en"],
+    [{ tab: "agent", lang: "en", analyze: "1", arbitrary: "no" }, "/opening/agent?lang=en"],
+    [{ studio: "1", import: "1", sync: "short-id" }, "/opening/practice?import=1&sync=short-id"],
+  ] as const)("respects signed-in bookmarks ahead of defaults: %j", async (query, target) => {
+    await expect(HomePage({ searchParams: Promise.resolve(query) })).rejects.toThrow(`REDIRECT:${target}`);
+    expect(mocks.redirect).toHaveBeenCalledExactlyOnceWith(target);
   });
 
   it("falls back to /opening/today if reading workspace preferences fails", async () => {

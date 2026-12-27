@@ -30,19 +30,34 @@ const ERROR_DEVICE_BUSY = "麦克风正被其他应用占用或无法启动，�
 const ERROR_EMPTY_RECORDING = "未录到有效声音，请检查麦克风后重试。";
 const ERROR_RECORDING_FAILED = "录音失败，请检查麦克风后重试。";
 
-export function selectRecorderFormat(
+function supportedFormats(
   recorderCtor: Pick<typeof MediaRecorder, "isTypeSupported"> | null | undefined =
     typeof MediaRecorder !== "undefined" ? MediaRecorder : undefined,
-): RecorderFormat | null {
-  if (!recorderCtor || typeof recorderCtor.isTypeSupported !== "function") return null;
-  for (const candidate of RECORDER_MIME_CANDIDATES) {
+): RecorderFormat[] {
+  if (!recorderCtor || typeof recorderCtor.isTypeSupported !== "function") return [];
+  return RECORDER_MIME_CANDIDATES.filter(candidate => {
     try {
-      if (recorderCtor.isTypeSupported(candidate.recorderMimeType)) return candidate;
+      return recorderCtor.isTypeSupported(candidate.recorderMimeType);
     } catch {
-      continue;
+      return false;
+    }
+  });
+}
+
+export function selectRecorderFormat(recorderCtor?: Pick<typeof MediaRecorder, "isTypeSupported"> | null) {
+  return supportedFormats(recorderCtor)[0] ?? null;
+}
+
+function createRecorder(stream: MediaStream, formats: RecorderFormat[]) {
+  for (const format of formats) {
+    try {
+      return { recorder: new MediaRecorder(stream, { mimeType: format.recorderMimeType }), format };
+    } catch (error) {
+      // A browser can report support before checking the actual input stream.
+      if (!(error instanceof DOMException && error.name === "NotSupportedError")) throw error;
     }
   }
-  return null;
+  throw new DOMException("No compatible audio encoder", "NotSupportedError");
 }
 
 export function isWebAudioRecordingSupported(): boolean {
@@ -72,6 +87,7 @@ export function formatRecordingDuration(totalSeconds: number): string {
 
 export function recorderErrorMessage(error: unknown): string {
   const name = error && typeof error === "object" && "name" in error ? String(error.name) : "";
+  if (name === "NotSupportedError") return ERROR_UNSUPPORTED;
   if (name === "NotAllowedError" || name === "PermissionDeniedError" || name === "SecurityError") {
     return ERROR_PERMISSION_DENIED;
   }
@@ -232,8 +248,8 @@ export function useWebAudioRecorder(options: UseWebAudioRecorderOptions = {}): U
       }
       return;
     }
-    const format = isWebAudioRecordingSupported() ? selectRecorderFormat(MediaRecorder) : null;
-    if (!format) {
+    const formats = supportedFormats();
+    if (!formats.length || typeof navigator.mediaDevices?.getUserMedia !== "function") {
       if (mountedRef.current) {
         setSupported(false);
         setError(ERROR_UNSUPPORTED);
@@ -267,8 +283,9 @@ export function useWebAudioRecorder(options: UseWebAudioRecorderOptions = {}): U
     streamRef.current = stream;
 
     let recorder: MediaRecorder;
+    let format: RecorderFormat;
     try {
-      recorder = new MediaRecorder(stream, { mimeType: format.recorderMimeType });
+      ({ recorder, format } = createRecorder(stream, formats));
     } catch (reason) {
       releaseMedia();
       if (!mountedRef.current || sessionIdRef.current !== sessionId) return;

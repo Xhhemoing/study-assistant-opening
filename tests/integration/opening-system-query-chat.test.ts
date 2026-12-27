@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ephemeralTurnResponseSchema, type EphemeralTurnInput } from "@aistudy/contracts";
 import { applyOpeningRestore, createOpeningBudgetRepository, createOpeningEphemeralProvenanceRepository, createOpeningPrivacyRepository, createOpeningTutorJobsRepository,
-  EphemeralProvenanceError } from "@aistudy/database";
+  EphemeralProvenanceError, invalidateOpeningLearningEligibility } from "@aistudy/database";
 import { validateOpeningRestore, type OpeningBackup } from "@aistudy/domain";
 import { readOpeningBackupRecords } from "../../packages/database/src/repositories/opening-backup-records";
 import { createScopedOpeningSystemQueryReader } from "../../packages/database/src/repositories/opening-system-query";
@@ -124,6 +124,26 @@ describe("saved and ephemeral record-query chat with real PostgreSQL", () => {
       SET context_source_refs=${sql.json([{ snippetLineageVersion: 1 }, { ...legacy, extra: true }])} WHERE id=${id}`;
     await expect(provenance.recordQuery!(scope, query)).rejects.toThrow("query provenance replay differs");
   }, 30_000);
+
+  it("recovers a missing projection on the first authorized chat lookup, without a summary page visit", async () => {
+    const f = await learningAttemptFixture(fixture);
+    await f.submit(await f.start());
+    const { sql, scope } = fixture;
+    await sql.begin(tx => invalidateOpeningLearningEligibility(tx, scope, { sourceIds: [f.sourceId] }));
+    const read = () => createScopedOpeningSystemQueryReader(sql, scope)(
+      { name: "learning", arguments: { courseId: f.courseId, limit: 5, offset: 0 } }, new AbortController().signal);
+    expect(await read()).toMatchObject({ reason: "stale", data: [] });
+    const before = await counts();
+    const reply = await createDbSystemQueryService(sql, "worker").reply(scope, {
+      question: "我的作答核验了吗", focus: { courseId: f.courseId },
+    });
+    expect(reply.receipt.results.find(row => row.name === "learning")).toMatchObject({
+      status: "ok", sourceRefs: [{ sourceId: f.sourceId, sourceVersion: 1 }],
+    });
+    expect((await read()).data).toHaveLength(1);
+    expect(await counts()).toEqual(before);
+    expect(forbidden).not.toHaveBeenCalled();
+  });
 
   it("reports truncated recommendation evidence without an unsupported continuation", async () => {
     const f = await learningAttemptFixture(fixture);

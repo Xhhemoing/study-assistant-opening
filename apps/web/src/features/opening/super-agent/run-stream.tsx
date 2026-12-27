@@ -170,7 +170,7 @@ export function SuperAgentRunStream({
   function openArtifactRef(step: AgentStepSnapshot, ref: AgentStepArtifactRef) {
     if (ref.kind === "citation") {
       const matched = step.result?.citations.find(
-        c => c.sourceId === ref.sourceId && (ref.page === undefined || c.page === ref.page),
+        c => c.sourceId === ref.sourceId && c.sourceVersion === ref.sourceVersion && c.chunkId === ref.targetId,
       );
       if (matched) {
         onOpenWorkshop({
@@ -494,15 +494,15 @@ export function SuperAgentRunStream({
                   <div className="flex flex-wrap gap-1.5 pt-1">
                     {step.result.citations.map((citation, index) => (
                       <button
-                        key={`${citation.sourceId}-${citation.page ?? index}`}
+                        key={`${citation.chunkId ?? citation.sourceId}-${citation.paragraph ?? index}-${index}`}
                         type="button"
                         onClick={() => openCitation(step, citation)}
                         className="inline-flex h-7 items-center gap-1 rounded-pill border border-line bg-bg px-2.5 text-cap font-medium text-text-2 transition-colors hover:border-accent/50 hover:bg-accent-soft hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
                       >
                         <BookOpen size={12} aria-hidden="true" className="text-accent" />
                         <span>
-                          {citation.label}
-                          {citation.page ? ` · 第 ${citation.page} 页` : ""}
+                          {step.result!.citations.length > 1 ? `[${index + 1}] ` : ""}{citation.label}
+                          {citation.page ? ` · 第 ${citation.page} 页` : ""}{citation.paragraph ? ` · 第 ${citation.paragraph} 段` : ""}
                         </span>
                       </button>
                     ))}

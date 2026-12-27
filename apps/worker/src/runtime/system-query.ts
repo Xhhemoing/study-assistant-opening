@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Sql } from "postgres";
 import { runSystemQuery, renderSystemQuery, type SystemQueryService, type SystemQueryPlanner } from "@aistudy/ai";
-import { createScopedOpeningSystemQueryReader, readOpeningSystemQueryAuthorization, mergeContextSourceRefs,
+import { createScopedOpeningSystemQueryReader, readOpeningSystemQueryAuthorization, mergeContextSourceRefs, repairOpeningLearningEligibility,
   openingCredentialMemoriesAvailable, openingSnippetOriginsAvailable, parseContextSourceRefs, type ContextProvenanceRef } from "@aistudy/database";
 import { loadFeatureSwitches } from "@aistudy/config";
 
@@ -40,6 +40,27 @@ export type EphemeralSystemQueryService = {
     Promise<Omit<SystemQueryReply, "contextSourceRefs"> & { contextSourceRefs: ContextProvenanceRef[]; originTurnIds?: string[] }>;
 };
 
+/** Keep the scoped reader read-only. Both chat and multi-step jobs may refresh a
+ * missing projection once, between authorized snapshots of the same request. */
+export function createLearningQueryReader(sql: Sql, scope: import("@aistudy/contracts").Scope,
+  assertCurrent: () => Promise<void>, options?: Parameters<typeof createScopedOpeningSystemQueryReader>[2],
+): ReturnType<typeof createScopedOpeningSystemQueryReader> {
+  const read = createScopedOpeningSystemQueryReader(sql, scope, { ...options, purpose: "system_record_lookup" });
+  let refreshed = false;
+  return async (request, signal) => {
+    const result = await read(request, signal);
+    if (refreshed || (request.name !== "learning" && request.name !== "recommendation")
+      || (result.reason !== "stale" && result.reason !== "truncated")) return result;
+    await assertCurrent();
+    signal.throwIfAborted();
+    refreshed = true;
+    const count = await repairOpeningLearningEligibility(sql, scope, { courseId: request.arguments.courseId, missingOnly: true }, 30);
+    if (!count) return result;
+    await assertCurrent();
+    return read(request, signal);
+  };
+}
+
 /** Native planning is bounded; deterministic reads remain available when models cannot provide tools. */
 export function createDbSystemQueryService(sql: Sql, process: "worker", options?: SystemQueryOptions): SystemQueryService;
 export function createDbSystemQueryService(sql: Sql, process: "web", options?: SystemQueryOptions): EphemeralSystemQueryService;
@@ -74,6 +95,16 @@ export function createDbSystemQueryService(sql: Sql, process: "web" | "worker", 
         }
       };
       const parentBudget = input.parentBudget ?? { id: `study-query:${scope.workspaceId}:${randomUUID()}` };
+      const read = createLearningQueryReader(sql, scope, assertCurrent, {
+        // Saved query turns currently accept source-only lineage.
+        ...(process === "web" ? { collectLineage: lineage => {
+          for (const id of lineage.memoryIds) memoryIds.add(id);
+          for (const id of lineage.originTurnIds) originTurnIds.add(id);
+        } } : {}),
+        publicSettings: () => {
+          const flags = loadFeatureSwitches(); return { process, adaptivePlanning: flags.adaptivePlanning, teachingLoop: flags.teachingLoop.api };
+        },
+      });
       const receipt = await runSystemQuery({ ...frame,
         callModel: options.planner ?? ((request, round, signal) => (options.callModel ?? ((owner, request, context) => callDbQueryModel(sql, owner, request, context)))(scope, request, {
           parentBudget, operationId: `system-query:${parentBudget.id}:round:${round}`, signal, beforeSend: assertCurrent,
@@ -82,21 +113,11 @@ export function createDbSystemQueryService(sql: Sql, process: "web" | "worker", 
           usedPreviousQuestion = true;
           input.onPreviousQuestionUsed?.();
         },
-        read: createScopedOpeningSystemQueryReader(sql, scope, {
-          purpose: "system_record_lookup",
-          // Saved query turns currently accept source-only lineage.
-          ...(process === "web" ? { collectLineage: lineage => {
-            for (const id of lineage.memoryIds) memoryIds.add(id);
-            for (const id of lineage.originTurnIds) originTurnIds.add(id);
-          } } : {}),
-          publicSettings: () => {
-            const flags = loadFeatureSwitches(); return { process, adaptivePlanning: flags.adaptivePlanning, teachingLoop: flags.teachingLoop.api };
-          },
-        }),
+        read,
       });
       await queryContextBeforeDeadline(assertCurrent, controller.signal);
       if (controller.signal.aborted) throw new Error("system query cancelled");
-      return { text: renderSystemQuery(receipt), receipt, privacyEpoch: frame.privacyEpoch,
+      return { text: renderSystemQuery(receipt, input.question), receipt, privacyEpoch: frame.privacyEpoch,
         contextSourceRefs: [...mergeContextSourceRefs(...receipt.results.map(result => result.sourceRefs)),
           ...(memoryIds.size ? [{ memoryDependencyIds: [...memoryIds].sort() }] : [])],
         ...(originTurnIds.size ? { originTurnIds: [...originTurnIds].sort() } : {}) };

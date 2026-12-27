@@ -46,7 +46,7 @@ function renderForm() {
   stateIndex = 0;
   refIndex = 0;
   effects.length = 0;
-  return CourseCreate({ opening: true });
+  return CourseCreate();
 }
 
 function change(id: string, value: string) {

@@ -165,6 +165,7 @@ export function createCourseRouteTestHelpers(getState: () => CourseRouteTestStat
     outcome: "correct" | "incorrect" = "correct",
     assistance: "independent" | "hinted" = "independent",
     grade = true,
+    beforeSubmit?: () => Promise<void>,
   ) {
     const { f, gradingFixture } = getState();
     const spec = await createOpeningTeachingContentRepository(f.sql).getActivitySpec(f.scope, activity.id);
@@ -183,6 +184,7 @@ export function createCourseRouteTestHelpers(getState: () => CourseRouteTestStat
     });
     const columns = Number(attempt.stemSnapshot!.match(/3×(\d+)/u)![1]);
     if (assistance === "hinted") await createOpeningTeachingHintRepository(f.sql).read(f.scope, { attemptId: attempt.id, level: 1 });
+    if (beforeSubmit) await beforeSubmit();
     const original = await service.submit(f.scope, attempt.id, {
       clientKey: randomUUID(),
       answer: outcome === "correct" ? String(columns - 2) : "-99",
@@ -349,16 +351,14 @@ export function createCourseRouteTestHelpers(getState: () => CourseRouteTestStat
     const tables = await f.sql<{ name: string }[]>`SELECT c.table_name AS name FROM information_schema.columns c
       JOIN information_schema.tables t ON t.table_schema=c.table_schema AND t.table_name=c.table_name
       WHERE c.table_schema='public' AND c.column_name='workspace_id' AND t.table_type='BASE TABLE' ORDER BY c.table_name`;
-    const rows: Record<string, unknown> = {};
-    for (const { name } of tables) {
-      if (!/^[a-z_][a-z0-9_]*$/.test(name)) throw new Error("Unexpected table identifier");
-      rows[name] = await f.sql.unsafe(
-        `SELECT to_jsonb(t) AS row FROM "${name}" t WHERE workspace_id=$1 ORDER BY to_jsonb(t)::text`,
-        [f.scope.workspaceId],
-      );
-    }
-    rows.workspaces = await f.sql`SELECT to_jsonb(t) AS row FROM workspaces t WHERE id=${f.scope.workspaceId}`;
-    return rows;
+    // One result per table, including empty tables. Keep JSON as text so that
+    // adjacent bigint values remain distinct even beyond JS's safe integers.
+    const selects = tables.map(({ name }) => {
+      if (!/^[a-z_][a-z0-9_]*$/.test(name)) throw new Error('Unexpected synthetic table identifier');
+      return `SELECT '${name}' AS name, jsonb_agg(t ORDER BY to_jsonb(t)::text)::text AS rows FROM public."${name}" t WHERE workspace_id=$1`;
+    });
+    selects.push("SELECT 'workspaces' AS name, jsonb_agg(t)::text AS rows FROM public.workspaces t WHERE id=$1");
+    return f.sql.unsafe<{ name: string; rows: string | null }[]>(selects.join(' UNION ALL ') + ' ORDER BY name', [f.scope.workspaceId]);
   }
 
   async function runtimeSnapshot(courseId: string) {

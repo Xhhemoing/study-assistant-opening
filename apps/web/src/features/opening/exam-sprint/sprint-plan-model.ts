@@ -8,7 +8,7 @@ export function sprintCourseMapHref(courseId: string): string {
 
 export function sprintTaskHref(task: TaskItem): string {
   if (task.suggestionKind === "review_cards") return "/opening/review?tab=cards";
-  if (!task.courseId) return `/opening/settings/planning?task=${encodeURIComponent(task.id)}#task-${encodeURIComponent(task.id)}`;
+  if (!task.courseId) return `/opening/settings/learning?planning=1&task=${encodeURIComponent(task.id)}#task-${encodeURIComponent(task.id)}`;
   const query = new URLSearchParams({ task: task.id });
   const target = task.teachingTarget;
   const requirementKey = task.requirementKey !== undefined ? task.requirementKey : task.retest?.requirementKey;

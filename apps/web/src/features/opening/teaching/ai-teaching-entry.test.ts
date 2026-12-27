@@ -6,22 +6,20 @@
  * (e22ef8f) replaces this with server capabilities; then swap the gate input,
  * the expectations below stay.
  */
-import { act, createElement, useEffect } from "react";
+import { act, cloneElement, createElement, useEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { PlanDraft, TeachingActivity } from "@aistudy/contracts";
+import type { LearningResume, PlanDraft, TeachingActivity } from "@aistudy/contracts";
 import type { OpeningApi } from "../client/api";
 import { CLOSED_CAPABILITIES } from "@aistudy/config/public";
 import { OpeningCapabilitiesContext } from "../capabilities/capabilities-provider";
 import { openingNavigation } from "../shell/navigation";
-import { TeachingActivityEmpty } from "./activity-panel";
 import { TeachingLoopTrialEmpty } from "./teaching-loop-trial-empty";
 import { resolveTeachingLoopTrialGate } from "./teaching-loop-trial";
 import { TodayDashboard } from "../planning/today-dashboard";
-import { SuperAgentWorkspace } from "../super-agent/super-agent-workspace";
 
 import OpeningTodayPage from "../../../app/(opening)/opening/today/page";
 
@@ -95,7 +93,7 @@ const activity: TeachingActivity = {
   clientKey: "today-topic:2026-10-11", createdAt: "2026-10-11T01:00:00.000Z", updatedAt: "2026-10-11T02:00:00.000Z",
 };
 
-async function renderToday(activities: TeachingActivity[], trialEnabled: boolean) {
+async function renderToday(activities: TeachingActivity[], trialEnabled: boolean, noCourses = false) {
   const api = {
     listTeachingActivities: vi.fn<OpeningApi["listTeachingActivities"]>().mockResolvedValue(activities),
     getTeachingResume: vi.fn<OpeningApi["getTeachingResume"]>(() => new Promise(() => {})),
@@ -103,7 +101,7 @@ async function renderToday(activities: TeachingActivity[], trialEnabled: boolean
     getToday: vi.fn<OpeningApi["getToday"]>(async date => ({ date, acceptedVersion: 0, blocks: [], hardBlocks: [] })),
   } satisfies Pick<OpeningApi, "listTeachingActivities" | "getTeachingResume" | "listTasks" | "getToday">;
   await act(async () => root.render(createElement(TodayDashboard, {
-    state: { kind: "ready" }, api: api as unknown as OpeningApi, teachingLoopEnabled: true,
+    state: noCourses ? { kind: "empty", courses: { status: "ready", items: [] } } : { kind: "ready" }, api: api as unknown as OpeningApi, teachingLoopEnabled: true, teachingCompileEnabled: false,
     teachingWorkspaceEnabled: trialEnabled, teachingLoopTrialEnabled: trialEnabled,
   })));
   expect(api.listTeachingActivities).toHaveBeenCalledOnce();
@@ -120,7 +118,7 @@ const read = (p: string) => readFileSync(resolve(webSrc, p), "utf8");
 describe("AI 主讲 entry path", () => {
   it("keeps Today first with all five primary destinations in V2", () => {
     const core = openingNavigation({ studySessionV2: true }).filter(i => i.group === "core").map(i => i.href);
-    expect(core).toEqual(["/opening/today", "/opening/courses", "/opening/review", "/opening/library", "/opening/agent"]);
+    expect(core).toEqual(["/opening/today", "/opening/courses", "/opening/agent", "/opening/library", "/opening/review"]);
   });
 
   it("/opening/today mounts the general-purpose TodayDashboard instead of hardcoded subject workbench", async () => {
@@ -128,53 +126,53 @@ describe("AI 主讲 entry path", () => {
     expect(page.type).toBe(TodayDashboard);
   });
 
+  it("reopens the real Today route at the saved unit when a queued lecture finishes and drops a completed activity", async () => {
+    const row = { ...activity, courseId: "course-1" };
+    const ready = { ...row, generateStatus: "ready" as const, contentVersion: 3 };
+    const blocks = [
+      { blockId: "intro", position: 0, role: "teach", blockType: "text", content: null },
+      { blockId: "next", position: 1, role: "prompt", blockType: "question", content: null },
+    ];
+    const checkpoint = { activityId: row.id, contentVersion: 3, pathVersion: 1, status: "active", generateStatus: "ready",
+      thoughtTrain: { currentBlockId: "next" },
+      clientInit: { activityId: row.id, contentVersion: 3, blocks, blockOrder: blocks, checkpointJson: { currentBlockId: "next" } } } as unknown as LearningResume;
+    const api = {
+      listTeachingActivities: vi.fn<OpeningApi["listTeachingActivities"]>().mockResolvedValue([row]),
+      getTeachingResume: vi.fn<OpeningApi["getTeachingResume"]>().mockResolvedValueOnce({
+        ...checkpoint, generateStatus: "queued", clientInit: null, contentVersion: 0,
+      }).mockResolvedValue(checkpoint),
+      listTasks: vi.fn(async () => ({ tasks: [] })),
+      getToday: vi.fn(async () => ({ acceptedVersion: 0, blocks: [] })),
+      createTeachingActivity: vi.fn(),
+    };
+    const open = async () => {
+      const page = await OpeningTodayPage({ searchParams: Promise.resolve({}) });
+      await act(async () => root.render(cloneElement(page, { api, teachingLoopTrialEnabled: true })));
+    };
+    const card = () => container.querySelector('[data-continue-card="true"]');
+    await open();
+    expect(card()?.textContent).toContain("生成排队中");
+    await act(async () => root.render(null));
+    // A resume can already have the new blocks even if the list was read a moment earlier.
+    await open();
+    expect.soft(card()?.textContent).not.toContain("生成排队中");
+    expect.soft(card()?.textContent).toContain("上次停在第 2 / 2 单元");
+    expect(card()?.querySelector("[data-today-primary-cta]")?.getAttribute("href")).toBe(`/opening/courses/course-1/study?activity=${row.id}`);
+    api.listTeachingActivities.mockResolvedValue([{ ...ready, status: "completed" }]);
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(card()).toBeNull();
+    expect(container.textContent).toContain("添加第一门课");
+    expect(api.createTeachingActivity).not.toHaveBeenCalled();
+  });
+
   it.each([true, false])(
-    "SuperAgentWorkspace restores standalone course-free activity continuation when teachingLoop trial gate is %s",
+    "keeps a course-free lesson accessible when the course list is empty and the trial gate is %s",
     async enabled => {
-      const requestedUrls: string[] = [];
-      vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
-        const url = typeof input === "string" ? input : input.toString();
-        requestedUrls.push(url);
-        if (url.includes("/api/opening/agent-runs")) {
-          return new Response(JSON.stringify({ runs: [] }), {
-            status: 200,
-            headers: { "content-type": "application/json" },
-          });
-        }
-        if (url.includes("/api/opening/sources") || url.includes("/api/courses")) {
-          return new Response(JSON.stringify([]), {
-            status: 200,
-            headers: { "content-type": "application/json" },
-          });
-        }
-        return new Promise<Response>(() => {});
-      }));
-
-      await act(async () => {
-        root.render(
-          createElement(
-            OpeningCapabilitiesContext.Provider,
-            {
-              value: {
-                ...CLOSED_CAPABILITIES,
-                teachingLoop: { api: enabled, ui: enabled },
-              },
-            },
-            createElement(SuperAgentWorkspace, {
-              mode: "today",
-              todayState: { kind: "empty", courses: { status: "ready", items: [] } },
-              todayActivities: [activity],
-              timeZone: "Etc/UTC",
-              teachingCompileEnabled: false,
-            }),
-          ),
-        );
-      });
-
+      await renderToday([{ ...activity, generateStatus: "ready" }], enabled, true);
       expect(container.querySelector("[data-teaching-continue-entry]")).toBeNull();
       expect(container.querySelector('[data-teaching-loop-trial-empty="true"]')).toBeNull();
       expect(container.textContent).not.toContain("从第一门课程开始");
-      expect(requestedUrls.some(url => url.includes("/teaching-activities"))).toBe(false);
+      container.querySelector<HTMLDivElement>('[data-today-teaching-pane="true"]')!.scrollIntoView = vi.fn();
 
       const entry = container.querySelector<HTMLButtonElement>('button[data-today-primary-cta="true"]');
       expect(entry).not.toBeNull();
@@ -187,7 +185,11 @@ describe("AI 主讲 entry path", () => {
 
       expect(container.querySelector('[data-teaching-continue-entry="card"]') !== null).toBe(enabled);
       expect(container.querySelector('[data-teaching-loop-trial-empty="true"]') !== null).toBe(!enabled);
-      if (!enabled) {
+      if (enabled) {
+        expect(container.querySelector('[data-teaching-content-state="disabled"]')).not.toBeNull();
+        expect(container.querySelector('[data-teaching-request-compile="true"]')).toBeNull();
+        expect(container.textContent).not.toContain("生成并开始学习");
+      } else {
         expect(container.textContent).toContain("AI 主讲试运行未开启");
       }
     },
@@ -204,6 +206,7 @@ describe("AI 主讲 entry path", () => {
     await act(async () => entry!.click());
     expect(container.querySelector('[data-teaching-continue-entry="card"]') !== null).toBe(enabled);
     expect(container.querySelector('[data-teaching-loop-trial-empty="true"]') !== null).toBe(!enabled);
+    if (enabled) expect(container.querySelector('[data-teaching-content-state="pending"]')).not.toBeNull();
     if (!enabled) expect(container.textContent).toContain("AI 主讲试运行未开启");
   });
 
@@ -244,6 +247,9 @@ describe("AI 主讲 entry path", () => {
   it("Today offers a course entry after confirming there is no activity to continue", async () => {
     await renderToday([], true);
     expect(container.textContent).toContain("从课程继续学习");
+    expect(container.querySelector('input[aria-label="向 AI 提问"]')).not.toBeNull();
+    expect(container.querySelector('[data-today-primary-cta][href^="/opening/library"]')).toBeNull();
+    expect(container.querySelector('[aria-label="学习对话"]')).toBeNull();
     expect(container.querySelector('a[href="/opening/courses"]')?.textContent).toBe("选择课程");
     expect(container.querySelector("[data-teaching-continue-entry]")).toBeNull();
   });
@@ -252,13 +258,6 @@ describe("AI 主讲 entry path", () => {
     expect(resolveTeachingLoopTrialGate({ OPENING_TEACHING_LOOP: "1", OPENING_TEACHING_WORKSPACE: "1" }).trialEnabled).toBe(true);
     expect(resolveTeachingLoopTrialGate({ OPENING_TEACHING_LOOP: "1" }).trialEnabled).toBe(false);
     expect(resolveTeachingLoopTrialGate({}).trialEnabled).toBe(false);
-  });
-
-  it("no activity yet → primary CTA starts teaching; notes/materials are not the fallback", () => {
-    const html = renderToStaticMarkup(createElement(TeachingActivityEmpty, { onStart: () => undefined }));
-    expect(html).toContain("开始学习");
-    expect(html).toContain("AI 主讲");
-    expect(html).not.toContain("/opening/library");
   });
 
   it("gate closed → honest 'AI 主讲试运行未开启', not redirected into notes/materials", () => {

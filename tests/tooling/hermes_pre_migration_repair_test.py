@@ -162,7 +162,9 @@ class Protocol2Repair(Repair):
         self.backup = self.backups / (state.REPAIR_CANDIDATE + '.dump')
         self.write(self.backup, 'original backup')
         self.write(self.incident / 'database-backup', str(self.backup) + '\n')
-        ids = sorted(p.name for p in (ROOT.parents[1] / 'packages/database/src/migrations').glob('*.sql'))
+        self.current_ids = sorted(p.name for p in (ROOT.parents[1] / 'packages/database/src/migrations').glob('*.sql'))
+        ids = [name for name in self.current_ids if int(name.split('_', 1)[0]) <= 117]
+        self.assertEqual(len(ids), 117)
         self.plan = dict(readOnly=True, registryReadyWithoutWrites=True, pending=[], applied=[], alreadyApplied=ids)
         self.write(self.incident / 'migration-plan.json', json.dumps(self.plan))
 
@@ -356,7 +358,9 @@ class Protocol2Repair(Repair):
 
     def test_strict_plan_and_protocol_evidence(self):
         path = self.incident / 'migration-plan.json'
+        self.assertGreater(len(self.current_ids), len(self.plan['alreadyApplied']))
         for key, value in [('readOnly', 1), ('registryReadyWithoutWrites', False), ('pending', ['0118']),
+                           ('alreadyApplied', self.current_ids),
                            ('applied', ['0117']), ('alreadyApplied', self.plan['alreadyApplied'][:-1]),
                            ('alreadyApplied', ['0001_fake.sql'] + self.plan['alreadyApplied'][1:])]:
             self.write(path, json.dumps({**self.plan, key: value}))

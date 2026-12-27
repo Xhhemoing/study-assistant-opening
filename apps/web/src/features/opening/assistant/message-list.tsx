@@ -63,6 +63,7 @@ type Props = {
   onAgentOpenImport?: () => void;
   onAgentSwitchSuper?: () => void;
   onReplyMode?: (mode: "hint" | "explain") => void;
+  onQuickReply?: (action: "practice" | "rephrase") => void;
   onSaveSnippet?: (message: ChatMessageView, selection?: SelectedExcerpt) => void;
   directSaveApi?: Pick<OpeningApi, "createSnippet">;
   onCreateCard?: (message: ChatMessageView, selection?: SelectedExcerpt) => void;
@@ -97,10 +98,11 @@ type Props = {
 /** Shared by the 出处 capsules and inline `[k]` links so both open the same place. */
 function citationLink(citation: Citation, sourceNames: Readonly<Record<string, string>>): CitationLink {
   const sourceName = sourceNames[citation.sourceId];
+  const position = citation.paragraph ? ` · 第 ${citation.paragraph} 段` : "";
   return {
     href: sourceViewerHref(citation.sourceId, citation.sourceVersion, citation),
-    label: citationChipLabel({ ...citation, sourceName }),
-    capsuleLabel: citationCapsuleLabel({ ...citation, sourceName }),
+    label: citationChipLabel({ ...citation, sourceName }) + position,
+    capsuleLabel: citationCapsuleLabel({ ...citation, sourceName }) + position,
     kind: citationKind(citation),
     ...(citation.startMs !== undefined ? { startMs: citation.startMs } : {}),
     ...(citation.endMs !== undefined ? { endMs: citation.endMs } : {}),
@@ -143,7 +145,7 @@ function CitationCapsuleItem({
 
   return (
     <span
-      key={`${citation.sourceId}-${citation.chunkId}-${citation.sourceVersion}`}
+      key={`${citation.sourceId}-${citation.chunkId}-${citation.sourceVersion}-${citation.paragraph ?? ""}`}
       className="inline-flex max-w-full items-center gap-0.5"
     >
       <a
@@ -252,7 +254,7 @@ function MessageCitationList({
             {expanded
               ? group.rest.map(citation => (
                   <CitationCapsuleItem
-                    key={`${citation.sourceId}-${citation.chunkId}-${citation.sourceVersion}`}
+                    key={`${citation.sourceId}-${citation.chunkId}-${citation.sourceVersion}-${citation.paragraph ?? ""}`}
                     citation={citation}
                     sourceNames={sourceNames}
                     currentVersions={currentVersions}
@@ -303,7 +305,7 @@ function MessageCitationList({
   );
 }
 
-export const MessageList = memo(function MessageList({ messages, agent = false, objectHref = href => href, compact = false, historyTruncated, currentVersions = {}, sourceNames = {}, onPrompt, onAgentOpenReference, onAgentOpenImport, onAgentSwitchSuper, onReplyMode, onSaveSnippet, directSaveApi, onCreateCard, disabled = false, studyMode = false, queryAvailable = false, onStarter, retryTurnId = null, onRetry, pendingLabel, artifactsEnabled: artifactsEnabledProp, proseEnabled: proseEnabledProp, activeLectureMessageId = null, activeLectureStep = 0, lecturePlaying = false, onStartLecture: _onStartLecture, onLectureStepChange, onLecturePlayingChange, onExitLecture, onLectureInterrupt, onDrillTerm: _onDrillTerm, activeDrillTerm: _activeDrillTerm = null, activeDrillMessageId: _activeDrillMessageId = null, onOpenMindMap: _onOpenMindMap, scrollToMessageId = null, onScrolledToMessage }: Props) {
+export const MessageList = memo(function MessageList({ messages, agent = false, objectHref = href => href, compact = false, historyTruncated, currentVersions = {}, sourceNames = {}, onPrompt, onAgentOpenReference, onAgentOpenImport, onAgentSwitchSuper, onReplyMode, onQuickReply, onSaveSnippet, directSaveApi, onCreateCard, disabled = false, studyMode = false, queryAvailable = false, onStarter, retryTurnId = null, onRetry, pendingLabel, artifactsEnabled: artifactsEnabledProp, proseEnabled: proseEnabledProp, activeLectureMessageId = null, activeLectureStep = 0, lecturePlaying = false, onStartLecture: _onStartLecture, onLectureStepChange, onLecturePlayingChange, onExitLecture, onLectureInterrupt, onDrillTerm: _onDrillTerm, activeDrillTerm: _activeDrillTerm = null, activeDrillMessageId: _activeDrillMessageId = null, onOpenMindMap, scrollToMessageId = null, onScrolledToMessage }: Props) {
   const { chatArtifacts, chatProse } = useOpeningCapabilities();
   const { locale } = useOpeningLocale();
   const diagnostics = useDiagnosticsEnabled();
@@ -331,8 +333,9 @@ export const MessageList = memo(function MessageList({ messages, agent = false, 
   useEffect(() => {
     if (!scrollToMessageId) return;
     const target = messageListItems.current[scrollToMessageId];
+    target?.focus({ preventScroll: true });
     if (target && typeof target.scrollIntoView === "function") {
-      target.scrollIntoView({ behavior: "smooth", block: "center" });
+      target.scrollIntoView({ behavior: "auto", block: "center" });
     }
     onScrolledToMessage?.();
   }, [scrollToMessageId, onScrolledToMessage]);
@@ -427,16 +430,26 @@ export const MessageList = memo(function MessageList({ messages, agent = false, 
       setAnnouncement(latest.text);
     }
   }, [messages]);
+  function latestScrollTop(area: HTMLDivElement) {
+    const bottom = area.scrollHeight - area.clientHeight;
+    // In a short pane the actions alone can fill the viewport. Follow the reply itself.
+    const reply = agent && lastMessage?.role === "assistant" && lastMessage.text && messageElements.current[lastMessage.id];
+    if (!reply) return bottom;
+    const bounds = reply.getBoundingClientRect();
+    const top = area.getBoundingClientRect().top;
+    const reveal = Math.max(bounds.top - top - 36, bounds.bottom - top + 12 - area.clientHeight);
+    return Math.min(bottom, area.scrollTop + reveal);
+  }
   function showLatest() {
     const element = scrollArea.current;
-    if (element) element.scrollTop = element.scrollHeight;
+    if (element) element.scrollTop = latestScrollTop(element);
     following.current = true;
     setUnread(false);
   }
   useEffect(() => {
     if (following.current) showLatest();
     else setUnread(true);
-  }, [lastMessage?.id, lastMessage?.text, lastMessage?.thinking, lastMessage?.phase, messages.length]);
+  }, [agent, lastMessage?.id, lastMessage?.status, lastMessage?.text, lastMessage?.thinking, lastMessage?.phase, messages.length]);
   const artifacts = useMemo(
     () => artifactsEnabled ? artifactsForMessages(messages) : {},
     [artifactsEnabled, messages],
@@ -456,7 +469,7 @@ export const MessageList = memo(function MessageList({ messages, agent = false, 
   function createCard(message: ChatMessageView) {
     onCreateCard?.(message, selectedTextFor(message));
   }
-  return <div className="relative flex min-h-0 flex-1"><p className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-reply-announcement="true">{announcement}</p><div ref={scrollArea} onMouseUp={handleSelectionCapture} onScroll={event => { const area = event.currentTarget; following.current = area.scrollHeight - area.scrollTop - area.clientHeight <= 48; if (following.current) setUnread(false); if (selectionBar) setSelectionBar(null); }} className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-y-contain bg-bg px-5 py-6 sm:px-7" role="log" aria-live="off" aria-busy={messages.some(message => message.status === "pending")} aria-label="学习对话">
+  return <div className="relative flex min-h-0 flex-1"><p className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-reply-announcement="true">{announcement}</p><div ref={scrollArea} onMouseUp={handleSelectionCapture} onScroll={event => { const area = event.currentTarget; following.current = latestScrollTop(area) - area.scrollTop <= 48; if (following.current) setUnread(false); if (selectionBar) setSelectionBar(null); }} className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-y-contain bg-bg px-5 py-6 sm:px-7" role="log" aria-live="off" aria-busy={messages.some(message => message.status === "pending")} aria-label="学习对话">
     {!studyMode && !compact ? <ExploreSavedDrafts /> : null}
     {historyTruncated ? <p className="mb-5 rounded-lg bg-warn-soft px-3.5 py-2.5 text-xs leading-6 text-warn ring-1 ring-warn/20">更早的对话已折叠，这里只显示最近的部分。</p> : null}
     {!messages.length ? agent ? <ExplorationEmptyState disabled={disabled} onPrompt={onPrompt} onOpenReference={onAgentOpenReference} onOpenImport={onAgentOpenImport} onSwitchToSuper={onAgentSwitchSuper} /> : <div className={`mx-auto flex w-full max-w-lg flex-1 flex-col justify-center motion-safe:animate-enter ${compact ? "py-4" : "py-12"}`}>
@@ -477,7 +490,7 @@ export const MessageList = memo(function MessageList({ messages, agent = false, 
       const messageLectureSteps = lectureStepsByMessage[message.id] ?? [];
       const isLectureActiveHere = exploreEnabled && activeLectureMessageId === message.id && messageLectureSteps.length >= 2;
       const hasPreservedPartial = message.role === "assistant" && message.status === "failed" && Boolean(message.streamed) && Boolean(message.text.trim()) && !stopped;
-      return <li key={message.id} ref={element => { if (element) messageListItems.current[message.id] = element; else delete messageListItems.current[message.id]; }} className={message.role === "user" ? "well-recessed ml-4 self-end rounded-[20px] rounded-br-md px-4 py-2.5 text-text sm:ml-12" : "w-full min-w-0 motion-safe:animate-enter"}>
+      return <li key={message.id} tabIndex={-1} ref={element => { if (element) messageListItems.current[message.id] = element; else delete messageListItems.current[message.id]; }} className={message.role === "user" ? "well-recessed ml-4 self-end rounded-[20px] rounded-br-md px-4 py-2.5 text-text sm:ml-12" : "w-full min-w-0 motion-safe:animate-enter"}>
       <p className={`mb-1.5 flex items-center gap-2 text-xs font-medium text-text-2`}>{message.role === "user" ? "你" : <><AiSpark size={20} />学习助理</>}</p>
       {message.role === "assistant" && message.querySteps?.length ? <details className="mb-2 text-xs text-text-2" data-query-steps>
         <summary className="inline-flex min-h-7 cursor-pointer list-none items-center gap-1.5 rounded-pill px-2 hover:bg-text/5 [&::-webkit-details-marker]:hidden">
@@ -597,7 +610,11 @@ export const MessageList = memo(function MessageList({ messages, agent = false, 
       ) : null}
       {message.status === "clarify" ? <p role="note" className="mt-2 text-xs text-warn">{CLARIFY_FOLLOW_UP}</p> : null}
       {agent && message.role === "assistant" && !proseEnabled && message.status !== "failed" && message.status !== "outcome_unknown" ? <p data-ai-content-label="assistant" data-ai-synthesis-badge="explicit" className="mt-3 inline-flex select-none rounded-pill border border-line bg-surface-2 px-2 py-0.5 text-micro text-text-3">{buildExplicitAiContentLabel(locale, "assistant")}</p> : null}
-      {lastAssistant || saveAvailability !== "hidden" ? <MessageActions text={message.text} onPrompt={lastAssistant && !disabled ? onPrompt : undefined} onReplyMode={lastAssistant && !disabled && !message.systemQuery ? onReplyMode : undefined} onSave={!directSaveApi && saveAvailability === "available" && onSaveSnippet ? () => saveSnippet(message) : undefined} onCreateCard={saveAvailability === "available" && onCreateCard ? () => createCard(message) : undefined} missingProvenance={saveAvailability === "missing_provenance"} querySaveUnsupported={saveAvailability === "query_not_supported"} /> : null}
+      {lastAssistant || saveAvailability !== "hidden" ? <MessageActions
+        text={message.text}
+        onQuickReply={lastAssistant && !disabled && !studyMode && !message.systemQuery ? onQuickReply : undefined}
+        onOpenMindMap={exploreEnabled && message.id === latestAssistantId ? onOpenMindMap : undefined}
+        onPrompt={lastAssistant && !disabled ? onPrompt : undefined} onReplyMode={lastAssistant && !disabled && !message.systemQuery ? onReplyMode : undefined} onSave={!directSaveApi && saveAvailability === "available" && onSaveSnippet ? () => saveSnippet(message) : undefined} onCreateCard={saveAvailability === "available" && onCreateCard ? () => createCard(message) : undefined} missingProvenance={saveAvailability === "missing_provenance"} querySaveUnsupported={saveAvailability === "query_not_supported"} /> : null}
       {directSaveApi && saveAvailability === "available" ? <DirectSnippetSave message={message} api={directSaveApi} objectHref={objectHref} selection={() => selectedTextFor(message)} /> : null}
     </li>; })}</ul>}
   </div>{selectionBar ? <div role="toolbar" aria-label="划词快捷操作" data-selection-micro-bar="true" className="glass absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-pill border border-line bg-surface/95 px-2 py-1 shadow-card motion-safe:animate-enter">

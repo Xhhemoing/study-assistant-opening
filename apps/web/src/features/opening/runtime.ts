@@ -41,7 +41,7 @@ import {
 } from "@aistudy/database";
 import { loadFeatureSwitches, loadOpeningEmbeddingConfig, loadOpeningModelCatalog, loadOpeningTutorConfig, loadOpeningUploadQuota } from "@aistudy/config";
 import { createOpeningMaterialRetriever, retrievalBudgetId } from "../../../../worker/src/runtime/material-retrieval";
-import { resolveTutorFallbackModel, resolveTutorModel } from "../../../../worker/src/runtime/model-gateway";
+import { distinctTutorModels, resolveTutorFallbackModel, resolveTutorModel } from "../../../../worker/src/runtime/model-gateway";
 import { createSourcePageImages, openingPageStorage } from "../../../../worker/src/runtime/source-page-images";
 import { createDbSystemQueryService } from "../../../../worker/src/runtime/system-query";
 import { replyEphemeralSystemQuery } from "./tutor/ephemeral-system-query";
@@ -73,7 +73,7 @@ export function getTutorService(sql: Sql): TutorService {
     readSelection: (scope, id) => readOpeningConversationSelection(sql, scope, id),
     listReadySourceIdsForCourse: (scope, courseId) =>
       createOpeningCourseReadySourcesRepository(sql).listReadySourceIdsForCourse(scope, courseId),
-    tutorModelReady: (scope, mode) => tutorModelReady(sql, scope, mode),
+    tutorModelReady: (scope, mode, discussion) => tutorModelReady(sql, scope, mode, discussion),
   });
 }
 
@@ -82,11 +82,19 @@ export function getTutorService(sql: Sql): TutorService {
  * (missing key, removed/unavailable model) blocks the send; anything else is left to the
  * worker so a transient lookup problem never turns into a false "not configured".
  */
-async function tutorModelReady(sql: Sql, scope: OpeningConversationScope, mode: TutorMode): Promise<boolean> {
+async function tutorModelReady(sql: Sql, scope: OpeningConversationScope, mode: TutorMode, discussion = false): Promise<boolean> {
   try {
-    await resolveTutorModel(sql, scope, mode);
+    const primary = await resolveTutorModel(sql, scope, mode);
+    if (discussion) {
+      const reviewer = await resolveTutorFallbackModel(sql, scope, mode);
+      return Boolean(reviewer && distinctTutorModels(primary, reviewer));
+    }
     return true;
   } catch (error) {
+    if (discussion) {
+      if (error instanceof OpeningModelRoutingError) return false;
+      throw error;
+    }
     if (!(error instanceof OpeningModelRoutingError)) return true;
     try {
       return Boolean(await resolveTutorFallbackModel(sql, scope, mode));

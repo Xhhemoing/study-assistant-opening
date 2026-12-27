@@ -55,26 +55,34 @@ export type OpeningWorkerBacklog = {
   stale_pending: number;
   stale_queued: number;
   failed_outbox: number;
+  delayed_materials: number;
 };
 
 export async function readOpeningWorkerBacklog(sql: Sql): Promise<OpeningWorkerBacklog> {
   const [row] = await sql<OpeningWorkerBacklog[]>`
-    SELECT
-      (SELECT count(*)::int FROM opening_outbox o JOIN opening_jobs j ON j.id = o.job_id
-        WHERE o.state = 'pending' AND o.created_at < now() - interval '15 minutes'
-          AND j.state = 'queued'
-          AND NOT EXISTS (SELECT 1 FROM opening_outbox newer WHERE newer.job_id = o.job_id
-            AND (newer.created_at, newer.id) > (o.created_at, o.id))) AS stale_pending,
-      (SELECT count(*)::int FROM opening_jobs WHERE state = 'queued' AND created_at < now() - interval '15 minutes') AS stale_queued,
-      (SELECT count(*)::int FROM opening_outbox o JOIN opening_jobs j ON j.id = o.job_id
-        WHERE o.state = 'failed' AND j.state = 'queued'
-          AND NOT EXISTS (SELECT 1 FROM opening_outbox newer WHERE newer.job_id = o.job_id
-            AND (newer.created_at, newer.id) > (o.created_at, o.id))) AS failed_outbox
+    WITH delayed AS (
+      SELECT j.id, j.kind, o.state AS issue FROM opening_outbox o JOIN opening_jobs j ON j.id = o.job_id
+      WHERE j.state = 'queued' AND (o.state = 'failed' OR
+        (o.state = 'pending' AND o.created_at < now() - interval '15 minutes'))
+        AND NOT EXISTS (SELECT 1 FROM opening_outbox newer WHERE newer.job_id = o.job_id
+          AND (newer.created_at, newer.id) > (o.created_at, o.id))
+      UNION ALL
+      SELECT id, kind, 'queued' FROM opening_jobs WHERE state = 'queued' AND created_at < now() - interval '15 minutes'
+    ), classified AS (
+      SELECT *, kind IN ('parse','parse-media','build-course-knowledge','index-source','extract-study-actions') AS material
+      FROM delayed
+    )
+    SELECT count(*) FILTER (WHERE NOT material AND issue = 'pending')::int AS stale_pending,
+      count(*) FILTER (WHERE NOT material AND issue = 'queued')::int AS stale_queued,
+      count(*) FILTER (WHERE NOT material AND issue = 'failed')::int AS failed_outbox,
+      count(DISTINCT id) FILTER (WHERE material)::int AS delayed_materials
+    FROM classified
   `;
   return {
     stale_pending: Number(row?.stale_pending ?? 0),
     stale_queued: Number(row?.stale_queued ?? 0),
     failed_outbox: Number(row?.failed_outbox ?? 0),
+    delayed_materials: Number(row?.delayed_materials ?? 0),
   };
 }
 

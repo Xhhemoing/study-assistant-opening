@@ -2,7 +2,7 @@
 
 import { safeRandomUUID } from "../../../lib/client-crypto";
 import { cardReviewKind, type GradeReviewResponse, type ReviewGrade, type ReviewQueueItem } from "@aistudy/contracts";
-import { Check, ChevronLeft, ChevronRight, CircleHelp, RefreshCw, RotateCcw, Sparkles } from "lucide-react";
+import { ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LearnerStateCard } from "../teaching/learner-state-card";
@@ -20,24 +20,14 @@ import {
   type OpeningCardsClient,
 } from "./cards-client";
 import { userFacingMessage } from "../../../lib/user-facing-error";
-import { useOpeningCapabilities } from "../capabilities/capabilities-provider";
 import { StudySessionShell } from "../study-session/study-session-shell";
 import { cardStudySessionView } from "../study-session/adapters/cards";
 import { cardGradeOptions } from "../study-session/step-renderers";
 
-const gradeIcons = { again: RotateCcw, hard: CircleHelp, good: Check, easy: Sparkles };
-const gradeToneClasses: Record<ReviewGrade, string> = {
-  again: "hover:border-danger/45 hover:bg-danger-soft/75 reduced-transparency:hover:bg-danger-soft hover:text-danger aria-pressed:border-danger/50 aria-pressed:bg-danger-soft aria-pressed:text-danger",
-  hard: "hover:border-warn/45 hover:bg-warn-soft/75 reduced-transparency:hover:bg-warn-soft hover:text-warn aria-pressed:border-warn/50 aria-pressed:bg-warn-soft aria-pressed:text-warn",
-  good: "hover:border-accent/45 hover:bg-accent-soft/75 reduced-transparency:hover:bg-accent-soft hover:text-accent aria-pressed:border-accent/50 aria-pressed:bg-accent-soft aria-pressed:text-accent",
-  easy: "hover:border-accent/45 hover:bg-accent-soft/75 reduced-transparency:hover:bg-accent-soft hover:text-accent aria-pressed:border-accent/50 aria-pressed:bg-accent-soft aria-pressed:text-accent",
-};
-const gradeOptions = cardGradeOptions.map((option, index) => ({
-  ...option,
-  shortcut: String(index + 1),
-  icon: gradeIcons[option.grade],
-  toneClass: gradeToneClasses[option.grade],
-}));
+// An opened hint belongs to this review attempt, even if the learner changes cards or reloads.
+function reviewHintKey(item: ReviewQueueItem): string {
+  return `review:hint:${item.card.ownerUserId}:${item.card.id}:${item.card.contentVersion}:${item.state.reps}:${item.state.dueAt}`;
+}
 
 const FORMULA_SIGNAL_RE = /[\p{Sm}^$]/u;
 
@@ -143,7 +133,6 @@ export function advanceGradedCard(
 
 export function CardReviewView({ client: supplied, embedded = false, compact = false, onRemainingChange, onGraded, onBusyChange, returnTo = "/opening/review?tab=cards" }: { client?: OpeningCardsClient; embedded?: boolean; compact?: boolean; onRemainingChange?: (remaining: number | null) => void; onGraded?: (cardId: string, result: GradeReviewResponse) => void; onBusyChange?: (busy: boolean) => void; returnTo?: string }) {
   const client = useMemo(() => supplied ?? createOpeningCardsClient(), [supplied]);
-  const { studySessionV2 } = useOpeningCapabilities();
   const [selectedGrade, setSelectedGrade] = useState<ReviewGrade | null>(null);
   const [lastGrade, setLastGrade] = useState<ReviewGrade | null>(null);
   const [state, setState] = useState<ReadState>({ kind: "loading" });
@@ -157,7 +146,7 @@ export function CardReviewView({ client: supplied, embedded = false, compact = f
   const gradeIdentities = useRef(new Map<string, CardGradeIdentity>());
   const gradedCardIds = useRef(new Set<string>());
   const inFlightGrades = useRef(new Set<string>());
-  const againItems = useRef<ReviewQueueItem[]>([]);
+  const hinted = useRef(new Set<string>());
   const gradeInFlight = useRef(false);
   const onBusyChangeRef = useRef(onBusyChange);
   onBusyChangeRef.current = onBusyChange;
@@ -174,7 +163,6 @@ export function CardReviewView({ client: supplied, embedded = false, compact = f
     const wasBusy = gradeInFlight.current || inFlightGrades.current.size > 0;
     gradeInFlight.current = false;
     inFlightGrades.current.clear();
-    againItems.current = [];
     if (wasBusy) onBusyChangeRef.current?.(false);
     setGradeError("");
     setEvidenceNotice("");
@@ -206,7 +194,6 @@ export function CardReviewView({ client: supplied, embedded = false, compact = f
       if (gradeInFlight.current || inFlightGrades.current.size > 0) {
         gradeInFlight.current = false;
         inFlightGrades.current.clear();
-        againItems.current = [];
         onBusyChangeRef.current?.(false);
       }
     };
@@ -233,13 +220,19 @@ export function CardReviewView({ client: supplied, embedded = false, compact = f
   const flipCard = useCallback(() => {
     if (grading || gradeInFlight.current || state.kind !== "ready" || !current) return;
     const nextFlipped = !state.flipped;
+    setSelectedGrade(null);
     setState(currentState => currentState.kind === "ready" ? { ...currentState, flipped: nextFlipped } : currentState);
-    setLiveAnnouncement(nextFlipped ? "已翻到卡片背面，可按 1 到 4 记录回忆情况。" : "已回到卡片正面。");
+    setLiveAnnouncement(nextFlipped ? "已翻到卡片背面，先按 1 到 4 选择，再确认保存。" : "已回到卡片正面。");
   }, [current, grading, state]);
 
   const toggleHint = useCallback(() => {
     if (grading || gradeInFlight.current || state.kind !== "ready" || !current || state.flipped) return;
     const nextHintCardId = hintCardId === current.card.id ? null : current.card.id;
+    if (nextHintCardId) {
+      const key = reviewHintKey(current);
+      hinted.current.add(key);
+      try { sessionStorage.setItem(key, "1"); } catch { /* Keep the in-memory marker. */ }
+    }
     setHintCardId(nextHintCardId);
     setLiveAnnouncement(nextHintCardId ? "已展开线索提示。" : "已收起线索提示。");
   }, [current, grading, hintCardId, state]);
@@ -257,6 +250,11 @@ export function CardReviewView({ client: supplied, embedded = false, compact = f
     setLiveAnnouncement(`已切到第 ${nextIndex + 1}/${state.items.length} 张卡片。`);
   }, [grading, isComplete, state]);
 
+  function selectGrade(grade: ReviewGrade) {
+    if (gradeInFlight.current || currentGraded || state.kind !== "ready" || !state.flipped) return;
+    setSelectedGrade(grade);
+  }
+
   const gradeCard = useCallback(async (grade: ReviewGrade) => {
     if (
       state.kind !== "ready"
@@ -268,13 +266,12 @@ export function CardReviewView({ client: supplied, embedded = false, compact = f
       || isCardGraded(state.gradedByCardId, current.card.id)
       || gradedCardIds.current.has(current.card.id)
     ) return;
-    const cardItem = current;
-    const cardId = cardItem.card.id;
+    const cardId = current.card.id;
+    const hintKey = reviewHintKey(current);
+    let assisted = hinted.current.has(hintKey);
+    try { assisted ||= sessionStorage.getItem(hintKey) === "1"; } catch { /* Storage may be disabled. */ }
     gradeInFlight.current = true;
     inFlightGrades.current.add(cardId);
-    if (grade === "again" && !againItems.current.some(item => item.card.id === cardId)) {
-      againItems.current = [...againItems.current, cardItem];
-    }
     const queueRequest = requestId.current;
     setGrading(true);
     onBusyChange?.(true);
@@ -284,17 +281,21 @@ export function CardReviewView({ client: supplied, embedded = false, compact = f
       cardId,
       grade,
       createIdempotencyKey,
+      assisted,
     );
     gradeIdentities.current.set(cardId, identity);
     try {
       const result = await client.grade({
         cardId,
         grade,
+        assisted,
         idempotencyKey: identity.key,
       });
       if (queueRequest !== requestId.current) return;
       gradedCardIds.current.add(cardId);
       gradeIdentities.current.delete(cardId);
+      hinted.current.delete(hintKey);
+      try { sessionStorage.removeItem(hintKey); } catch { /* The next repetition has its own key. */ }
       successfulInteractionHaptic();
       const notice = cardEvidenceNotice(result.evidence);
       const label = cardGradeOptions.find(option => option.grade === grade)?.label ?? "";
@@ -311,7 +312,6 @@ export function CardReviewView({ client: supplied, embedded = false, compact = f
       setSelectedGrade(null);
       onGraded?.(cardId, result);
     } catch (error) {
-      againItems.current = againItems.current.filter(item => item.card.id !== cardId);
       if (queueRequest !== requestId.current) return;
       const message = userFacingMessage(error, "评分保存失败，请保持当前卡片并重试。");
       setGradeError(message);
@@ -357,7 +357,7 @@ export function CardReviewView({ client: supplied, embedded = false, compact = f
         action={headerActions}
       />}
       <div className={embedded ? "space-y-4" : "min-h-0 flex-1 overflow-y-auto px-5 py-5 sm:px-7"}>
-        {studySessionV2 && lastGrade ? <p role="status" className="text-sm text-text-2">上一张回忆情况已保存：{cardGradeOptions.find(option => option.grade === lastGrade)?.label}。{evidenceNotice}</p> : null}
+        {lastGrade ? <p role="status" className="text-sm text-text-2">上一张回忆情况已保存：{cardGradeOptions.find(option => option.grade === lastGrade)?.label}。{evidenceNotice}</p> : null}
         {state.kind === "loading" ? <LoadingRows label="正在读取到期记忆卡片…" /> : null}
         {state.kind === "loggedOut" ? (
           <>
@@ -378,7 +378,7 @@ export function CardReviewView({ client: supplied, embedded = false, compact = f
             title="今天没有到期的记忆卡片"
             description="错题和你在对话中制作的卡片到期后会出现在这里。"
             action={
-              <Link href="/opening/assistant" className={ui.primary}>
+              <Link href="/opening/agent" className={ui.primary}>
                 去助理制成卡片
               </Link>
             }
@@ -401,7 +401,7 @@ export function CardReviewView({ client: supplied, embedded = false, compact = f
             <div className="flex items-center justify-between gap-3">
               <p className="text-xs text-text-3">{cardReviewKind(current.card) === "question" ? "做一道新变式" : "回忆这个知识点"}</p>
               <div className="flex items-center gap-2">
-                {!studySessionV2 && cardReviewKind(current.card) === "concept" && state.items.length > 1 ? (
+                {cardReviewKind(current.card) === "concept" && state.items.length > 1 ? (
                   <div className="inline-flex items-center gap-1" role="group" aria-label="切换卡片">
                     <button
                       type="button"
@@ -433,14 +433,9 @@ export function CardReviewView({ client: supplied, embedded = false, compact = f
               </div>
             </div>
             {grading ? <p role="status" className="text-xs text-text-2">正在保存评分…</p> : null}
-            {gradeError && !(studySessionV2 && cardReviewKind(current.card) === "concept") ? (
+            {gradeError && cardReviewKind(current.card) !== "concept" ? (
               <p className="rounded-ctl border border-danger/30 bg-danger-soft/75 px-3 py-2 text-sm text-danger reduced-transparency:bg-danger-soft motion-safe:animate-shake motion-reduce:animate-none" role="alert">
                 {gradeError}
-              </p>
-            ) : null}
-            {!studySessionV2 && evidenceNotice ? (
-              <p className="rounded-ctl border border-warn/30 bg-warn-soft/75 px-3 py-2 text-xs leading-6 text-warn reduced-transparency:bg-warn-soft" role="status">
-                {evidenceNotice}
               </p>
             ) : null}
             {cardReviewKind(current.card) === "question" ? <CardVariantReview key={current.card.id} cardId={current.card.id} client={client} onBusyChange={busy => {
@@ -457,59 +452,40 @@ export function CardReviewView({ client: supplied, embedded = false, compact = f
                 <div className="flex flex-wrap gap-2"><button type="button" className={ui.primary} disabled={grading} onClick={() => void classify("question")}>题目：做新变式</button>
                 <button type="button" className={ui.secondary} disabled={grading} onClick={() => void classify("concept")}>定义或术语：翻卡回忆</button></div>
               </div> : <>
-            {studySessionV2 ? <StudySessionShell
+            <StudySessionShell
               view={cardStudySessionView(current, { index: gradedCount, total: state.items.length }, state.flipped, selectedGrade)}
               pending={grading} error={gradeError}
+              content={<CardStack
+                front={current.card.front}
+                back={state.flipped ? current.card.back : ""}
+                flipped={state.flipped}
+                disabled={grading}
+                remaining={remainingCount}
+                exiting={exitingGrade !== null}
+                exitGrade={exitingGrade}
+                entering={gradedCount > 0}
+                hint={cardRecallHint(current)}
+                hintVisible={hintVisible}
+                canGrade={!currentGraded}
+                canPrev={canPrev}
+                canNext={canNext}
+                announcement={liveAnnouncement}
+                onFlip={flipCard}
+                onGrade={selectGrade}
+                onToggleHint={toggleHint}
+                onNavigate={navigateCard}
+              />}
               onPrimary={() => {
                 if (gradeInFlight.current || currentGraded) return;
-                if (!state.flipped) setState(value => value.kind === "ready" ? { ...value, flipped: true } : value);
+                if (!state.flipped) flipCard();
                 else if (selectedGrade) void gradeCard(selectedGrade);
               }}
-              onSelectGrade={grade => { if (!gradeInFlight.current && !currentGraded) setSelectedGrade(grade); }}
+              onSelectGrade={selectGrade}
               onReload={() => { if (!gradeInFlight.current) setRetryToken(value => value + 1); }}
               onPause={() => {}} onHelp={() => {}} onEdit={() => {}} onChoosePhoto={() => {}} onRemovePhoto={() => {}}
-            /> : <>
-            <CardStack
-              front={current.card.front}
-              back={current.card.back}
-              flipped={state.flipped}
-              disabled={grading}
-              remaining={remainingCount}
-              exiting={exitingGrade !== null}
-              exitGrade={exitingGrade}
-              entering={gradedCount > 0}
-              hint={cardRecallHint(current)}
-              hintVisible={hintVisible}
-              canGrade={!currentGraded}
-              canPrev={canPrev}
-              canNext={canNext}
-              announcement={liveAnnouncement}
-              onFlip={flipCard}
-              onGrade={gradeCard}
-              onToggleHint={toggleHint}
-              onNavigate={navigateCard}
             />
-            </>}
             {current.card.originObservationRootId ? <CardObservationOrigin key={current.card.id} observationId={current.card.originObservationRootId} onChanged={() => void refresh()} /> : null}
             <Link className={ui.quiet} href={studyConversationHref({ courseId: current.card.courseId ?? undefined, purpose: "card_answer", label: state.flipped && current.card.skillLabel ? current.card.skillLabel : "当前记忆卡片", fragment: `${current.card.front}${state.flipped ? `\n参考内容：${current.card.back}` : ""}`.slice(0, 4000), returnTo })}>围绕这张卡片提问</Link>
-            {!studySessionV2 ? <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-              {gradeOptions.map(({ grade, label, shortcut, icon: Icon, toneClass }) => (
-                <div key={grade} className="flex flex-col items-center gap-1.5">
-                  <button
-                    type="button"
-                    aria-keyshortcuts={shortcut}
-                    aria-pressed={exitingGrade === grade}
-                    className={`${ui.secondary} w-full aria-pressed:keycap ${toneClass}`}
-                    disabled={!state.flipped || grading || currentGraded}
-                    onClick={() => void gradeCard(grade)}
-                  >
-                    <Icon size={16} aria-hidden="true" />
-                    {label}
-                  </button>
-                  <kbd aria-hidden="true" className="kbd-cap hidden sm:inline-flex">{shortcut}</kbd>
-                </div>
-              ))}
-            </div> : null}
             </>}
           </div></ContentBlock>
         ) : null}

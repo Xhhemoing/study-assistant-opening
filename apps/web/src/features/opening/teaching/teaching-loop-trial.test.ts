@@ -86,7 +86,7 @@ describe("TeachingLoopTrialEmpty (honest empty UI)", () => {
   it("states that trial needs both flags and demotes free chat", () => {
     const html = renderToStaticMarkup(
       createElement(TeachingLoopTrialEmpty, {
-        assistantHref: "/opening/assistant?conversation=demo",
+        assistantHref: "/opening/agent?conversation=demo",
         loopEnabled: false,
         workspaceEnabled: true,
       }),
@@ -100,7 +100,7 @@ describe("TeachingLoopTrialEmpty (honest empty UI)", () => {
     expect(html).toContain("不会进入主讲工作台");
     expect(html).toContain("也不会把自由对话当成主讲试运行");
     expect(html).toContain("打开自由对话（次要）");
-    expect(html).toContain("/opening/assistant?conversation=demo");
+    expect(html).toContain("/opening/agent?conversation=demo");
     expect(html).not.toContain("data-teaching-workspace");
     expect(html).not.toContain("data-today-primary-cta");
   });

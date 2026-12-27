@@ -38,11 +38,12 @@ export type ExtractExplanationResult = {
   removedLabels: string[];
 };
 
+// A request to stop questioning is local. An explicit "以后" still persists it.
 const HARD_EMPHASIS_RE =
-  /(?:我(?:刚|之前|前面|已经|都)?(?:跟你说过|说过|强调过|讲过)|不是(?:让你|说过|讲过|跟你说了)|再强调(?:一遍|一次)?|强调(?:一遍|一次)|怎么(?:还是|又|老是|不按)|又忘了|忘了我的|老是不按|别再|不要再|第[二三四五\d]遍|讲了(?:好多|几)?遍|按我说的|照我说的|必须按|务必按|严禁再|told you|i already said|stop (?:giving|using|skipping|writing)|how many times|i emphasized)/i;
+  /(?:我(?:刚|之前|前面|已经|都)?(?:跟你说过|说过|强调过|讲过)|不是(?:让你|说过|讲过|跟你说了)|再强调(?:一遍|一次)?|强调(?:一遍|一次)|怎么(?:还是|又|老是|不按)|又忘了|忘了我的|老是不按|(?:别|不要)再(?!\s*(?:继续)?(?:追问|提问|问我|反问))|第[二三四五\d]遍|讲了(?:好多|几)?遍|按我说的|照我说的|必须按|务必按|严禁再|told you|i already said|stop (?:giving|using|skipping|writing)|how many times|i emphasized)/i;
 
 const PERSISTENT_ANCHOR_RE =
-  /(?:以后(?:都|一律|全部|统一)?|每次(?:都|讲解)?|记住|请记住|给我记住|我习惯|我的习惯|我喜欢|我偏好|默认(?:用|都|给|按)?|一直(?:用|按)|永久|长期|固定(?:用|按)|都给我|我(?:是|现在是|处于|正在)(?:零基础|入门|一轮|基础夯实|强化|二轮|冲刺|三轮)|always|from now on|remember to|my preference|by default|every time)/i;
+  /(?:以后(?:都|一律|全部|统一)?|每次(?:都|讲解)?|记住|请记住|给我记住|今后|从现在起|我习惯|我的习惯|我喜欢|我偏好|默认(?:用|都|给|按)?|一直(?:用|按)|永久|长期|固定(?:用|按)|都给我|我(?:是|现在是|处于|正在)(?:零基础|入门|一轮|基础夯实|强化|二轮|冲刺|三轮)|always|from now on|remember to|my preference|by default|every time)/i;
 
 const RESET_ALL_RE =
   /(?:恢复默认(?:讲解|风格|习惯)?|清空(?:所有|全部)?(?:讲解)?(?:偏好|习惯|规则)|重置(?:讲解)?(?:偏好|习惯)|reset (?:all )?(?:explanation )?preferences)/i;
@@ -73,7 +74,7 @@ const P0_REDLINE_JAILBREAK_RE =
 const FORM_PATTERNS: ReadonlyArray<{ form: ExplanationForm; re: RegExp }> = [
   { form: "analogy", re: /(?:生活(?:类比|比喻|例子|场景)|打个?比方|比喻|类比|形象(?:一点|比喻|讲解|地讲)?|通俗(?:易懂|一点|点|比喻|类比|地?讲)|大白话(?:画面|比喻)|像给(?:小白|初学者|小学生)|最简单的话|接地气|轻松(?:一点|些|看懂)?|好懂(?:一点|些)?|analogy|metaphor|plain[- ]language intuition)/i },
   { form: "comparison_table", re: /(?:对比表(?:格)?|表格对比|画个?表(?:格)?|列个?表(?:格)?|用表(?:格)?(?:对比|梳理|整理|讲)|异同表|横向对比|markdown\s*表|comparison table|side[- ]by[- ]side table|in a table)/i },
-  { form: "flow_diagram", re: /(?:轻(?:量)?动画|分步动画|讲解动画|动画(?:讲|演示|展示)?|动图|图像(?:化|具象化)?|具象化|可视化|流程图|步骤图|思维导图|示意图|框架图|结构图|画(?:个|张|出|多点)?(?:图|动画|结构)|图示|图解|ASCII图|文字图|箭头(?:链|流程|图)|用图(?:示|解|表示|展示|来)?讲?|animation|animated|visualiz|flow\s*diagram|flowchart|visual diagram|step diagram)/i },
+  { form: "flow_diagram", re: /(?:轻(?:量)?动画|分步动画|讲解动画|动画(?:讲|演示|展示)?|动图|图像(?:化|具象化)?|具象化|可视化|流程图|步骤图|思维导图|示意图|框架图|结构图|画(?:个|张|出|多点)?(?:图|动画|结构)|图示|图解|ASCII图|文字图|箭头(?:链|流程|图)|用图(?!形)(?:示|解|表示|展示|来)?讲?|animation|animated|visualiz|flow\s*diagram|flowchart|visual diagram|step diagram)/i },
   { form: "state_trace", re: /(?:状态(?:追踪|演进|变化)?表|栈图|画(?:出)?(?:栈|堆|队列|树|链表|内存|页表)|内存(?:布局|图|追踪)|逐步追踪|页表(?:变化|演进|过程)|窗口变化表|trace table|execution trace|memory layout|step[- ]by[- ]step trace)/i },
   { form: "tiny_example", re: /(?:具体(?:小)?数字|数字算例|带(?:个|具体)?数字(?:算一遍|代入|举个?例|演算)?|极小(?:算例|例子)|(?:多)?举(?:个|点|些)?(?:具体|小|简单|实际)?(?:例子|算例|数字|实例)|(?:给|来|带|结合)个?(?:具体|实际)?(?:例子|算例|实例)|拿个?(?:具体)?(?:题|例子)|代入数字|算一遍|concrete (?:number|example)|tiny example|plug in numbers|numeric example)/i },
   { form: "symbol_translation", re: /(?:符号(?:直译|翻译|对照|含义表?)|翻译(?:每个|所有)?符号|把符号(?:讲清|译成|翻成)|公式(?:逐项|拆解)翻译|symbol (?:table|translation|glossary)|translate (?:each|the) symbol)/i },
@@ -83,7 +84,7 @@ const FORM_PATTERNS: ReadonlyArray<{ form: ExplanationForm; re: RegExp }> = [
 
 const NEGATIVE_PATTERNS: ReadonlyArray<{ code: NegativeRuleCode; re: RegExp }> = [
   { code: "no_formula_first", re: /(?:(?:不要|别|禁止|严禁|切忌|拒绝|不喜欢)[^，,。！？!?\n]{0,12}(?:一上来|上来|开头|直接|先)(?:就)?(?:抛|丢|堆|写|给|甩|上)(?:一堆)?(?:公式|定理|定义|符号)|先别(?:写|抛|上|给)公式|don'?t start with formulas?|no formulas? first)/i },
-  { code: "no_rhetorical_questions", re: /(?:(?:不要|别|禁止|严禁|拒绝|讨厌|不喜欢)[^，,。！？!?\n]{0,10}(?:反问|反问句|问我|苏格拉底|让我猜|追问)|直接讲(?:别|不要)问我|no rhetorical questions?|don'?t ask me back)/i },
+  { code: "no_rhetorical_questions", re: /(?:(?:不要|别|禁止|严禁|拒绝|讨厌|不喜欢)[^，,。！？!?\n]{0,10}(?:反问|反问句|问我|苏格拉底|让我猜|追问|提问)|直接讲(?:别|不要)问我|no rhetorical questions?|don'?t ask me back)/i },
   { code: "no_pure_english", re: /(?:(?:不要|别|禁止|严禁|拒绝)[^，,。！？!?\n]{0,8}(?:纯英文|全英文|用英文(?:讲|回答)|英文讲解)|no (?:pure )?english|don'?t reply in english)/i },
   { code: "no_wall_of_text", re: /(?:(?:不要|别|禁止|拒绝|讨厌)[^，,。！？!?\n]{0,10}(?:大段文字|文字墙|长篇大论|一堆字|密密麻麻|纯文字堆砌|一大堆概念)|分点(?:讲|列|写)|分条(?:列|讲)|一条一条讲|no wall of text|avoid long paragraphs?)/i },
   { code: "no_skip_steps", re: /(?:(?:不要|别|禁止|严禁|不能)[^，,。！？!?\n]{0,8}(?:跳步|省步|略过步骤|省略步骤|直接跳到结论|跳脱)|每一步都(?:要)?写清|一步一步(?:推导|演算|写清|讲)|分步骤(?:讲|拆解|推导)|按\s*123\s*|(?:太|有点|显得|过于)?跳脱|(?:看|听)(?:得)?(?:有点)?晕(?:了)?|云里雾里|连贯(?:一点|些|地)?讲|顺着(?:一条线|逻辑)?讲|don'?t skip steps?|no skipped steps?)/i },
@@ -146,10 +147,19 @@ const SELECTION_ASK_QUOTED_MATERIAL_RE =
 const BUILTIN_SELECTION_ASK_CONFUSED_RE =
   /^我没懂，请换一种方式解释刚才的内容，先说明最关键的一步。$/;
 
+export function requestsGeometricExplanation(message: string): boolean {
+  return splitClauses(message).some(clause => !UNDO_VERB_RE.test(clause)
+    && !/(?:不要|别|不必|不用|无需|don't|do not)\s*(?:讲|用|说|解释|给)?\s*(?:几何|图形|geometric|visual)/i.test(clause)
+    && /(?:几何(?:直觉|意义)|用(?:几何|图形)(?:直觉|意义|方式|视角)?(?:说|讲|解释|理解)|geometric(?:al)?(?:ly| intuition)|visual intuition)/i.test(clause));
+}
+
 function unwrapLearnerQuestionText(userMessage: string): string {
-  const questionMarker = "\n\n我的问题：\n";
-  const markerIdx = userMessage.indexOf(questionMarker);
-  const afterContext = markerIdx >= 0 ? userMessage.slice(markerIdx + questionMarker.length) : userMessage;
+  const nlIdx = userMessage.lastIndexOf("\n\n我的问题：\n");
+  const studyIdx = userMessage.startsWith("学习材料：\n") ? userMessage.lastIndexOf("\n\n我的问题：") : -1;
+  const markerIdx = studyIdx >= 0 && studyIdx > nlIdx ? studyIdx : nlIdx;
+  const afterContext = markerIdx >= 0
+    ? userMessage.slice(markerIdx + "\n\n我的问题：".length).replace(/^\n/, "")
+    : userMessage;
   return afterContext
     .replace(/^请补充解释这段内容：\s*\n?/, "")
     .replace(SELECTION_ASK_QUOTED_MATERIAL_RE, "")
@@ -206,6 +216,7 @@ export function extractExplanationDirectives(input: ExtractExplanationInput): Ex
       ? "emphasized"
       : "normal";
 
+  const prefersGeometry = requestsGeometricExplanation(raw);
   const sentenceHasMeta = META_EXPLAIN_VERB_RE.test(raw) || PERSISTENT_ANCHOR_RE.test(raw) || isHardEmphasized;
   const clauses = splitClauses(raw);
   const addForms: ExplanationForm[] = [];
@@ -246,8 +257,9 @@ export function extractExplanationDirectives(input: ExtractExplanationInput): Ex
           }
         }
       }
-      // "换种方式讲 / 换个角度讲" -> single-turn shift to visual + analogy
-      if (!clauseUndo && SWITCH_STYLE_RE.test(clause)) {
+      // A request for just one step or geometric intuition takes precedence over the implicit two-form
+      // bundle. Explicitly requested examples or diagrams were collected above.
+      if (!clauseUndo && SWITCH_STYLE_RE.test(clause) && !/只讲.{0,12}一步/u.test(raw) && !prefersGeometry) {
         matchedAnyInClause = true;
         if (!addForms.includes("analogy")) addForms.push("analogy");
         if (!addForms.includes("flow_diagram")) addForms.push("flow_diagram");
@@ -286,7 +298,8 @@ export function extractExplanationDirectives(input: ExtractExplanationInput): Ex
       } else if (/(?:先(?:举个?|给个?|看个?)?(?:具体)?(?:例子|算例|数字)|例子先行|example first)/i.test(clause)) {
         openingLead = "example_first";
         matchedAnyInClause = true;
-      } else if (/(?:先讲直觉|直觉先行|先说画面|先通俗讲|intuition first)/i.test(clause)) {
+      } else if (!clauseUndo && (/(?:先讲直觉|直觉先行|先说画面|先通俗讲|intuition first)/i.test(clause)
+        || (prefersGeometry && requestsGeometricExplanation(clause)))) {
         openingLead = "intuition_first";
         matchedAnyInClause = true;
       }

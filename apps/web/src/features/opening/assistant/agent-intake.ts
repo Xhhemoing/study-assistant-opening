@@ -1,8 +1,8 @@
 import { safeRandomUUID } from "../../../lib/client-crypto";
+import { getVerifiedSessionNamespace } from "../../auth/session-identity";
 import { safeStorage } from "../v3/storage/safe-storage";
 
 const INTAKE_PREFIX = "aistudy_agent_intake_v1:";
-const TODAY_COMPLETED_PREFIX = "aistudy_today_completed_v1:";
 const TODAY_SNOOZED_PREFIX = "aistudy_today_snoozed_v1:";
 
 export type AgentIntakePayload = {
@@ -42,7 +42,16 @@ export const COLD_START_SAMPLES: ReadonlyArray<{
   },
 ];
 
-export function saveAgentIntake(input: Omit<AgentIntakePayload, "id" | "createdAt">): string {
+type AgentQuestion = Omit<AgentIntakePayload, "id" | "createdAt">;
+
+export const INTAKE_STORAGE_ERROR = "浏览器无法保存问题。请先复制原文，再打开 AI 助手。";
+
+function intakeKey(id: string): string {
+  return `${INTAKE_PREFIX}${getVerifiedSessionNamespace() ?? "guest"}:${id}`;
+}
+
+export function saveAgentIntake(input: AgentQuestion): string | null {
+  if (!input.text.trim()) return null;
   const id = safeRandomUUID();
   const payload: AgentIntakePayload = {
     id,
@@ -51,13 +60,24 @@ export function saveAgentIntake(input: Omit<AgentIntakePayload, "id" | "createdA
     ...(input.courseId ? { courseId: input.courseId } : {}),
     ...(input.sampleId ? { sampleId: input.sampleId } : {}),
   };
-  safeStorage.setItem(`${INTAKE_PREFIX}${id}`, JSON.stringify(payload), "session");
+  // A memory-only fallback cannot cross a document navigation.
+  if (!safeStorage.setItem(intakeKey(id), JSON.stringify(payload), "session")) {
+    safeStorage.removeItem(intakeKey(id), "session");
+    return null;
+  }
   return id;
+}
+
+export function openAgentDraft(input: AgentQuestion, navigate = (href: string) => window.location.assign(href)): boolean {
+  const id = saveAgentIntake(input);
+  if (!id) return false;
+  navigate(`/opening/agent?intake=${encodeURIComponent(id)}`);
+  return true;
 }
 
 export function consumeAgentIntake(id: string): AgentIntakePayload | null {
   if (!id) return null;
-  const key = `${INTAKE_PREFIX}${id}`;
+  const key = intakeKey(id);
   const raw = safeStorage.getItem(key, "session");
   if (!raw) return null;
   safeStorage.removeItem(key, "session");
@@ -76,8 +96,12 @@ export function consumeAgentIntake(id: string): AgentIntakePayload | null {
   }
 }
 
-function readDateIdList(prefix: string, dateKey: string): string[] {
-  const raw = safeStorage.getItem(`${prefix}${dateKey}`, "session");
+function snoozeKey(dateKey: string): string {
+  return `${TODAY_SNOOZED_PREFIX}${getVerifiedSessionNamespace() ?? "guest"}:${dateKey}`;
+}
+
+export function getTodaySnoozedCardIds(dateKey: string): string[] {
+  const raw = safeStorage.getItem(snoozeKey(dateKey), "session");
   if (!raw) return [];
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -87,39 +111,9 @@ function readDateIdList(prefix: string, dateKey: string): string[] {
   }
 }
 
-export function getTodayCompletedCardIds(dateKey: string): string[] {
-  return readDateIdList(TODAY_COMPLETED_PREFIX, dateKey);
-}
-
-export function markTodayCardCompleted(dateKey: string, cardId: string): void {
-  const existing = readDateIdList(TODAY_COMPLETED_PREFIX, dateKey);
-  if (!existing.includes(cardId)) {
-    safeStorage.setItem(
-      `${TODAY_COMPLETED_PREFIX}${dateKey}`,
-      JSON.stringify([...existing, cardId]),
-      "session",
-    );
-  }
-}
-
-export function getTodaySnoozedCardIds(dateKey: string): string[] {
-  return readDateIdList(TODAY_SNOOZED_PREFIX, dateKey);
-}
-
 export function snoozeTodayCard(dateKey: string, cardId: string): string[] {
-  const existing = readDateIdList(TODAY_SNOOZED_PREFIX, dateKey);
+  const existing = getTodaySnoozedCardIds(dateKey);
   const next = existing.includes(cardId) ? existing : [...existing, cardId];
-  safeStorage.setItem(`${TODAY_SNOOZED_PREFIX}${dateKey}`, JSON.stringify(next), "session");
-  return next;
-}
-
-export function unsnoozeTodayCard(dateKey: string, cardId: string): string[] {
-  const existing = readDateIdList(TODAY_SNOOZED_PREFIX, dateKey);
-  const next = existing.filter(id => id !== cardId);
-  if (next.length > 0) {
-    safeStorage.setItem(`${TODAY_SNOOZED_PREFIX}${dateKey}`, JSON.stringify(next), "session");
-  } else {
-    safeStorage.removeItem(`${TODAY_SNOOZED_PREFIX}${dateKey}`, "session");
-  }
+  safeStorage.setItem(snoozeKey(dateKey), JSON.stringify(next), "session");
   return next;
 }

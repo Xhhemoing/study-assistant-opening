@@ -11,7 +11,7 @@ it("gives each PDFWorker its own bundled port and releases both exactly once", (
   const runtime = { PDFWorker: class { destroy = vi.fn(); constructor({ port }: { port: Worker }) { expect(ports).toContain(port); wrappers.push(this); } } } as unknown as PdfRuntime;
   const first = createPdfWorker(runtime), second = createPdfWorker(runtime);
   expect(first.worker).not.toBe(second.worker);
-  expect(workerConstructor.mock.calls[0]![0].href).toContain("pdfjs-dist/build/pdf.worker.min.mjs");
+  expect(workerConstructor.mock.calls[0]![0].href).toContain("pdfjs-dist/legacy/build/pdf.worker.min.mjs");
   expect(workerConstructor.mock.calls[0]![1]).toEqual({ type: "module" });
   first.destroy(); first.destroy();
   expect(wrappers[0]!.destroy).toHaveBeenCalledOnce();

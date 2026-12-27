@@ -13,7 +13,7 @@ vi.mock("react", async importOriginal => ({
   useState: () => [states[index++], vi.fn()],
 }));
 
-import { COURSE_NOT_FOUND, CourseDetail, courseReadMissing, type CourseDetailSurface } from "./course-detail";
+import { COURSE_NOT_FOUND, CourseDetail, courseReadMissing } from "./course-detail";
 import { EmptyState, LoadError } from "../design/ui";
 import { CourseGoalForm } from "./course-goal-form";
 import { CourseSprintMode } from "./course-sprint-mode";
@@ -25,9 +25,9 @@ function contains(node: ReactNode, match: (type: unknown, children: ReactNode) =
   return match(node.type, node.props.children) || contains(node.props.children, match);
 }
 
-function render(surface: CourseDetailSurface = "opening", mode?: "sprint") {
+function render(mode?: "sprint") {
   index = 0;
-  return CourseDetail({ id: "course", surface, mode });
+  return CourseDetail({ id: "course", mode });
 }
 
 beforeEach(() => {
@@ -37,11 +37,11 @@ beforeEach(() => {
 
 describe("course detail planning capability", () => {
   it("opens sprint only after this exact course has been read successfully", () => {
-    expect(contains(render("opening", "sprint"), type => type === CourseSprintMode)).toBe(true);
+    expect(contains(render("sprint"), type => type === CourseSprintMode)).toBe(true);
     states[0] = { id: "other", title: "另一课程" };
-    expect(contains(render("opening", "sprint"), type => type === CourseSprintMode)).toBe(false);
+    expect(contains(render("sprint"), type => type === CourseSprintMode)).toBe(false);
     states[0] = null; states[3] = "课程读取失败";
-    expect(contains(render("opening", "sprint"), type => type === CourseSprintMode)).toBe(false);
+    expect(contains(render("sprint"), type => type === CourseSprintMode)).toBe(false);
   });
   it("shows a final not-found state with a way back instead of a retry", () => {
     states[0] = null; states[3] = COURSE_NOT_FOUND;
@@ -69,12 +69,10 @@ describe("course detail planning capability", () => {
     expect(contains(closed, (type, children) => type === "h2" && children === "目标与学习安排")).toBe(true);
   });
 
-  it("keeps the legacy surface without Opening goal controls", () => {
-    caps.adaptivePlanning = true;
-    const tree = render("learn");
-    expect(contains(tree, type => type === CourseGoalForm)).toBe(false);
-    expect(contains(tree, (type, children) => type === "h2" && children === "目标与学习安排")).toBe(false);
-    expect(contains(tree, type => type === "details")).toBe(false);
+  it("keeps the one goal editor inside the same mounted study panel", () => {
+    const tree = render();
+    expect(contains(tree, (type, children) => type === CoursePanel && contains(children, element => element === CourseGoalForm))).toBe(true);
+    expect(contains(tree, type => type === "details")).toBe(true);
   });
 
   it("does not expose the previous course's materials while navigation loads a new course", () => {

@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { readOpeningSpanCourseBinding } from "../../packages/database/src/repositories/opening-span-course-binding";
 import { createOpeningTeachingActivitiesRepository } from "../../packages/database/src/repositories/opening-teaching-activities";
-import { planDay } from "@aistudy/domain";
+import { evaluateEvidenceEligibility, planDay } from "@aistudy/domain";
+import { readOpeningLearningEvidenceContexts } from "../../packages/database/src/repositories/opening-learning-evidence-context";
 import { createOpeningAdaptivePrefsRepository } from "../../packages/database/src/repositories/opening-adaptive-prefs";
 import { createSpanNextActionService } from "../../apps/web/src/features/opening/teaching/span/next-action-service";
 import { getSpanItemIdentity } from "@aistudy/domain/span-heldout-catalog";
@@ -32,7 +33,7 @@ let f: OpeningFixture;
 let gradingFixture: ReturnType<typeof controlledCourseGrading>;
 beforeEach(async () => { f = await createOpeningFixture(); gradingFixture = controlledCourseGrading(); vi.stubEnv("OPENING_TEACHING_COMPILER_ENABLED", "1"); vi.stubEnv("OPENING_TEACHING_VALIDATION_ENABLED", "0"); });
 afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllEnvs(); await f?.close(); });
-const { ready, seed, compile, answer, activityDecision, confirmSpanContent, courseSpanAuthorityFixture, publicCourseSpan, prerequisiteRuntimeFixture, runtimeSnapshot, finishPrerequisiteBlock } = createCourseRouteTestHelpers(() => ({ f, gradingFixture }));
+const { ready, seed, compile, answer, activityDecision, confirmSpanContent, courseSpanAuthorityFixture, publicCourseSpan, prerequisiteRuntimeFixture, allWorkspaceRows: closureAllWorkspaceRows, runtimeSnapshot, finishPrerequisiteBlock } = createCourseRouteTestHelpers(() => ({ f, gradingFixture }));
 async function ageBaseline(courseId:string){
   await f.sql`UPDATE opening_learning_attempts SET started_at=started_at-interval '4 days',submitted_at=submitted_at-interval '4 days' WHERE course_id=${courseId} AND workspace_id=${f.scope.workspaceId}`;
   await f.sql`UPDATE opening_learning_observations SET started_at=started_at-interval '4 days',submitted_at=submitted_at-interval '4 days',recorded_at=recorded_at-interval '4 days',occurred_at=occurred_at-interval '4 days'
@@ -159,22 +160,37 @@ it.each(["cancel","snooze"] as const)("does not restore a %s delayed arrangement
   expect((await readOpeningLearningCapacity(f.sql,f.scope,new Date(until))).usedMinutes).toBe(future.usedMinutes);
   expect(await f.sql`SELECT id FROM opening_teaching_activities WHERE course_id=${x.courseId}`).toHaveLength(2);
 });
-it.each(["activity", "different_attempt"] as const)("classifies real interval help bound to %s after two prior independent checks",async binding=>{
+it.each(["activity", "different_attempt", "during_answer"] as const)("classifies real interval help bound to %s after two prior independent checks",async binding=>{
   const x=await delayedSeed(true);
-  if(binding==="activity"){
+  const activityHint=async()=>{
     const help=await createOpeningStudyExposureRepository(f.sql).deliver(f.scope,{
       releaseKey:randomUUID(),origin:"assistant",kind:"hint",level:"hinted",supportDomain:"math",
       contextAnchor:{purpose:"learning_help",courseId:x.courseId,activityId:x.started.activity.id},
     });
     expect(help.contextAnchor).toMatchObject({activityId:x.started.activity.id,attemptId:null});
-  }else{
+  };
+  if(binding==="activity")await activityHint();
+  if(binding==="different_attempt"){
     await createOpeningTeachingHintRepository(f.sql).read(f.scope,{attemptId:x.baselineAnswer.attempt.id,level:1});
   }
-  const result=await answer(x.started.activity),snapshot=await x.repo.read(f.scope,x.courseId,x.started.activity.id);
-  expect(snapshot.requirements[0]!.delayedCheck?.status).toBe(binding==="activity"?"assisted":"passed");
+  const result=binding==="during_answer"?await answer(x.started.activity,0,"correct","independent",true,activityHint):await answer(x.started.activity);
+  const snapshot=await x.repo.read(f.scope,x.courseId,x.started.activity.id);
+  expect(snapshot.requirements[0]!.delayedCheck?.status).toBe(binding==="different_attempt"?"passed":"assisted");
+  // A later retest reads this attempt as its baseline without following another protocol.
+  const baseline=(await readOpeningLearningEvidenceContexts(f.sql,f.scope,[result.observation],false))[result.observation.id]!;
+  expect(evaluateEvidenceEligibility(baseline.observation,baseline.context).independentAttempt).toBe(binding==="during_answer"?"no":"yes");
   if(binding==="different_attempt")return;
   expect(ready(await x.repo.next(f.scope,x.courseId,{goalId:x.goal.id,expectedGoalRevision:1,activityId:x.started.activity.id,
     expectedPathVersion:snapshot.currentActivity!.pathVersion,observationId:result.observation.id,clientKey:randomUUID(),minutes:20})).action).toBe("reduced_help_practice");
+});
+it("retains a hint on the same retest prompt across sessions before either attempt is graded",async()=>{
+  const x=await delayedSeed(),activity=x.started.activity,spec=(await createOpeningTeachingContentRepository(f.sql).getActivitySpec(f.scope,activity.id))!;
+  const session=await createOpeningLearningRepository(f.sql).createSession(f.scope,{courseId:x.courseId,activityId:activity.id,skillLabel:activity.learnerFocus!.skillLabel,sourceIds:[x.sourceId]});
+  const first=await createOpeningAttemptService(f.sql).create(f.scope,{sessionId:session.id,clientKey:randomUUID(),teachingBlock:{blockId:spec.blockOrder.find(row=>row.role==="prompt")!.blockId,contentVersion:1}});
+  await createOpeningTeachingHintRepository(f.sql).read(f.scope,{attemptId:first.id,level:1});
+  const retry=await answer(activity,0,"correct","independent",false);
+  expect(retry.attempt.sessionId).not.toBe(first.sessionId);
+  expect(retry.observation).toMatchObject({retestId:x.receipt.retestId,problemId:first.problemId,eligibility:{independentAttempt:"no"}});
 });
 it.each(["cancelled","expired"] as const)("preserves an already-issued %s answer and old hint receipt, while refusing new questions/help",async branch=>{
   const x=await delayedSeed(),content=createOpeningTeachingContentRepository(f.sql),spec=(await content.getActivitySpec(f.scope,x.started.activity.id))!;
@@ -514,23 +530,7 @@ it("360 creates root authority only after a real explicit preference grant CAS a
   expect(await closure360Snapshot(x.courseId)).toEqual(stopped);
 });
 
-// #365 synthetic closure regressions use the production factories and shared
-// integration fixtures above. Snapshot every workspace table around refusals.
-async function closureAllWorkspaceRows() {
-  const tables = await f.sql<{ name: string }[]>`
-    SELECT c.table_name AS name FROM information_schema.columns c
-    JOIN information_schema.tables t ON t.table_schema=c.table_schema AND t.table_name=c.table_name
-    WHERE c.table_schema='public' AND c.column_name='workspace_id' AND t.table_type='BASE TABLE'
-    ORDER BY c.table_name`;
-  const rows: Record<string, unknown> = {};
-  for (const { name } of tables) {
-    if (!/^[a-z_][a-z0-9_]*$/.test(name)) throw new Error('Unexpected synthetic table identifier');
-    rows[name] = await f.sql.unsafe(`SELECT to_jsonb(t) AS row FROM "${name}" t WHERE workspace_id=$1 ORDER BY to_jsonb(t)::text`, [f.scope.workspaceId]);
-  }
-  // Workspace root has id, not workspace_id. Include it independently.
-  rows.workspaces = await f.sql`SELECT to_jsonb(t) AS row FROM workspaces t WHERE id=${f.scope.workspaceId}`;
-  return rows;
-}
+// Exercise the same full workspace snapshot as the other course-route refusals.
 it('closure independent: grant stop leaves EVERY workspace table unchanged for old/fresh T start+next and B-return keys', async () => {
   const x = await finishPrerequisiteBlock('incorrect');
   const returning = createSpanNextActionService(f.sql);

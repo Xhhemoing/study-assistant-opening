@@ -12,6 +12,7 @@ import type {
   TurnExplanationOverride,
   TutorMode,
 } from "@aistudy/contracts";
+import { tutorRequestText } from "../composer-intent";
 import {
   EXPLANATION_FORM_SPECS,
   JINGWEI_SCENE_SCHEMA_GUIDE,
@@ -102,8 +103,23 @@ export function compileExplanationContract(input: CompileExplanationInput): Comp
     override?.learnerStage ?? profile?.learnerStage?.value ?? "standard";
   const stageSpec = LEARNER_STAGE_SPECS[learnerStage];
 
-  const density: ExplanationDensityValue =
-    override?.density ?? profile?.density?.value ?? "balanced";
+  // Scope pacing to the current turn, including the existing faster/deeper buttons.
+  const request = input.userMessage.normalize("NFKC");
+  const ownRequest = tutorRequestText(input.userMessage);
+  const count = ownRequest.match(/(?:最多|不超过|只用|只要|限|控制在|用|写成|压缩成)\s*([一二两三四五1-5])\s*句/u)?.[1];
+  const maxSentences = count ? ("一二三四五".indexOf(count.replace("两", "二")) + 1 || Number(count)) : undefined;
+  const lines = ownRequest.split(/[，,。！？；;\n]/u)
+    .filter(clause => !/(?:不要|别|不用|无需|不必|禁止|不想|不是|不要求)\s*(?:再|把.{1,12})?\s*(?:最多|不超过|只用|控制在|限|压缩成|写成)/u.test(clause))
+    .map(clause => clause.match(/(?:最多|不超过|只用|控制在|限|压缩成|写成)\s*([一二两三四五六七八九十]|10|[1-9])\s*行(?!列|矩阵|代码)/u)?.[1])
+    .find(Boolean);
+  const lineGuide = lines ? "最多写" + lines + "行，每行只写一个关键变形和理由，用行内公式。不要空行、标题、总结或额外例题。" : "";
+  const direct = /讲快一?点|略去.{0,6}基础|直接(?:说|讲完|给出|写出)|答完即停|只(?:讲|说)这一步|不要继续提问/u.test(request);
+  const expand = /讲细一?点|详细地?讲|补充中间步骤|逐步推导|每一步的理由/u.test(request);
+  const stepDetailRequested = Boolean(override?.forbidden?.includes("no_skip_steps")) && !maxSentences && !direct;
+  const density: ExplanationDensityValue = maxSentences || lines ? "concise" : override?.density
+    ?? (expand ? "deep" : direct ? "concise" : stepDetailRequested && profile?.density?.value === "concise" ? "balanced" : profile?.density?.value ?? "balanced");
+  const reviewReasoning = input.mode === "explain" &&
+    /推导|证明|点积验证|验证.{0,10}(?:公式|结论|等式)|受力|惯性|力学|刹车|制动|肩带|安全带|正交投影|(?:公式|分母|加速度).{0,12}(?:为什么|怎么来)|(?:为什么|为啥).{0,12}(?:公式|分母|平方|加速|减速)|\b(?:derive|prove)\b/iu.test(request);
 
   const language: ExplanationLanguageValue =
     override?.language ?? profile?.language?.primary ?? "zh-CN";
@@ -235,7 +251,7 @@ export function compileExplanationContract(input: CompileExplanationInput): Comp
     } else if (input.domainScope === "cs408") {
       skeletonSlots.push("单线递进主线：先 1 句说清要解决的系统矛盾，再顺着「触发 → 动作 → 结果」连贯推演（用同一个小例子如 3 个页框从头走到尾，不中途换例），最后点出 1 个常见误区；正文以自然段落/编号步骤为主，非必要不套卡片（全篇 Callout ≤ 1）。");
     } else {
-      skeletonSlots.push("单线递进主线：按「① 1 句大白话定锚问题 → ② 用过渡句把直觉落到公式并逐个对齐符号 → ③ 用同一个极小具体例子完整走一遍验证 → ④ 1 句点出易错边界」连贯讲完；正文以自然段落与编号步骤为主，不要拆成多张割裂卡片（默认 Callout ≤ 1）。");
+      skeletonSlots.push("先讲清学生问的那一步，说明符号、变形依据和必要条件。沿用原题做完验证就停。用自然段或编号步骤，默认最多一个提示框。");
     }
   }
 
@@ -248,7 +264,7 @@ export function compileExplanationContract(input: CompileExplanationInput): Comp
         : 1;
   const maxCharBudget =
     density === "concise"
-      ? 450
+      ? maxSentences ? Math.min(450, maxSentences * 120) : direct ? 360 : 450
       : isShortFact
         ? 300
         : learnerStage === "sprint" && density !== "deep"
@@ -284,7 +300,10 @@ export function compileExplanationContract(input: CompileExplanationInput): Comp
   if (spoilerEnabled) {
     systemLines.push(P0_HINT_SPOILER_REDLINE);
   }
-  systemLines.push(isHint ? stageSpec.hintDirective : stageSpec.contractDirective);
+  if (density !== "concise") systemLines.push(isHint ? stageSpec.hintDirective : stageSpec.contractDirective);
+  if (reviewReasoning) {
+    systemLines.push("从定义或成立条件推出关键一步，再代入原条件检验。改变一个约束寻找反例，若结论会变就说清条件。解释比例时检查尺度。讲运动时区分参考系、惯性与实际作用力。不要把计算方便说成成立的理由。");
+  }
 
   const leadDirective =
     openingLead === "analogy_hook"
@@ -292,7 +311,7 @@ export function compileExplanationContract(input: CompileExplanationInput): Comp
       : openingLead === "example_first"
         ? "开头顺序：先用 1 个极小具体数字算例（`> [!算例]`）让抽象规则落地，再顺着这个例子总结一般公式。"
         : openingLead === "intuition_first"
-          ? "开头顺序：先用大白话直觉讲透几何/运行画面，再用过渡句把画面里的元素对应到正式公式，严禁一上来抛公式墙。"
+          ? "开头顺序：先围绕当前对象本身讲清几何/运行画面（别绕到不相干的故事），再用过渡句把画面元素对应到正式公式，严禁一上来抛公式墙。"
           : "开头顺序：首段 1–2 句用大白话直给核心结论或要解决的问题，不寒暄、不绕弯，然后顺着同一条因果主线往下展开。";
   systemLines.push(leadDirective);
 
@@ -307,7 +326,8 @@ export function compileExplanationContract(input: CompileExplanationInput): Comp
   systemLines.push(langDirective);
 
   if (density === "concise") {
-    systemLines.push("篇幅控制：极简精炼模式（总字数控制在 450 字内），只留干货骨架，剔除一切冗余铺垫。");
+    systemLines.push("本轮控制在" + maxCharBudget + "字内" + (maxSentences ? "，最多" + maxSentences + "句" : "") +
+      "。只保留所问的结论、关键依据和指定的验证。讲到这里就停，省掉重复的基础知识、额外例题和易错点。" + lineGuide);
   } else if (density === "deep") {
     systemLines.push("篇幅控制：展开细讲模式，完整交代每一步触发信号、关键变换与边界条件，不省略必要理由。");
   }
@@ -368,6 +388,7 @@ export function compileExplanationContract(input: CompileExplanationInput): Comp
   const anchorLines: string[] = [];
   if (hasExplicitContract) {
     anchorLines.push("[TURN_CONTRACT]");
+    if (lineGuide) anchorLines.push(lineGuide);
     if (spoilerEnabled) anchorLines.push("P0: hint模式严禁剧透最终答案或完整解；发现错步必须直接指出。");
     if (input.turnReceiptNotice) anchorLines.push(`LOCKED_NOW: ${input.turnReceiptNotice}（首句简短确认已记住并立刻照做）`);
     if (input.blockedRedlineNotice) anchorLines.push(`REDLINE_BLOCKED: ${input.blockedRedlineNotice}`);
@@ -406,6 +427,7 @@ export function compileExplanationContract(input: CompileExplanationInput): Comp
   // Buffer before flushing whenever known closed-book answer tokens OR any hard-locked / full-rewrite preference is active.
   // Plain streaming `hint` turns without forbiddenTokens or locked rules keep real-time delta delivery intact.
   const requiresFullBufferBeforeFlush =
+    reviewReasoning ||
     Boolean(input.spoilerGuard?.forbiddenTokens?.length) ||
     hardLockedForms.length > 0 ||
     hardLockedForbiddenSet.size > 0 ||
@@ -436,6 +458,8 @@ export function compileExplanationContract(input: CompileExplanationInput): Comp
     requiresFullBufferBeforeFlush,
     maxCallouts,
     maxCharBudget,
+    ...(maxSentences ? { maxSentences } : {}),
+    ...(reviewReasoning ? { reviewReasoning } : {}),
     activeRuleLabels: activeRuleLabels.slice(0, 12),
     ...(input.spoilerGuard?.forbiddenTokens?.length
       ? { spoilerForbiddenTokens: [...input.spoilerGuard.forbiddenTokens].slice(0, 12) }

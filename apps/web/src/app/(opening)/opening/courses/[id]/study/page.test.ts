@@ -64,3 +64,9 @@ it.each(["not-a-uuid", "", "00000000-0000-0000-0000-000000000000"])("drops malfo
   mocks.get.mockResolvedValue({ activityId, courseId, retestId: null });
   await expect(CourseStudyPage({ params: Promise.resolve({ id: courseId }), searchParams: Promise.resolve({ activity: activityId, conversation: malformed }) })).rejects.toThrow(`REDIRECT:/opening/courses/${courseId}/study/span?lesson=${activityId}`);
 });
+
+it("passes the exact completed activity through the course page instead of dispatching a history link", async () => {
+  const page = await CourseStudyPage({ params: Promise.resolve({ id: courseId }), searchParams: Promise.resolve({ after: activityId }) });
+  expect(page.props).toMatchObject({ courseId, after: activityId });
+  expect(mocks.get).not.toHaveBeenCalled();
+});

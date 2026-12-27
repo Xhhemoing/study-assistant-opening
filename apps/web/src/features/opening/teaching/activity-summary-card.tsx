@@ -57,7 +57,7 @@ export function ActivitySummaryContent({ summary, task, api, onReread, activity,
         <Link className={ui.primary} href={practiceHref}>{matrixPractice ? "独立试做同类题" : "记录自选练习"}</Link>
       </div> : courseId && step?.kind === "schedule_retest" ? <div className="space-y-2 border-t border-line pt-3">
         <p className="text-xs leading-6 text-text-2">本次已独立答对，可以查看后续复测建议。</p>
-        <Link className={ui.primary} href="/opening/suggestions">查看延迟复测建议</Link>
+        <Link className={ui.primary} href="/opening/agent?panel=suggestions">查看延迟复测建议</Link>
       </div> : <p className="text-xs leading-6 text-text-2">可以从课程路线接着学，也可回到今日页开始新的一节。</p>}
   </section>;
 }

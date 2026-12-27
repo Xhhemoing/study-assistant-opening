@@ -76,6 +76,7 @@ export type ClosedBookDraftSlice = Readonly<{
   cs408TcpClaims: readonly Cs408TcpClaim[];
   cs408TcpInvalid: boolean;
   photoBlindBusy?: boolean;
+  photoBlindError?: string | null;
   photoBlindUncertainties?: readonly string[];
   estimatedScore?: ExamEstimatedScore | null;
 }>;
@@ -108,6 +109,8 @@ export type ClosedBookActionsSlice = Readonly<{
   onSwitchProblem: (subject: WorkbenchSubject, problemId?: string) => void;
   onParkDoubt: (text: string) => void;
   onSelectEstimatedScore?: (score: ExamEstimatedScore) => void;
+  onRetryBlindPhoto?: () => void;
+  onManualPhoto?: () => void;
 }>;
 
 export type ClosedBookShutterProps = {
@@ -265,7 +268,9 @@ export function ClosedBookShutter({ attempt, draft, actions, suppressPrimary }: 
           <div className="space-y-5">
             {draft.restoredDraftNotice ? (
               <p role="status" data-testid="draft-restored-notice" className="text-cap text-studio-pine">
-                已自动恢复本课上次未交卷的本机草稿，可接着修改或直接核对。
+                {canEarnSolid
+                  ? "已恢复本课上次未交卷的草稿，可接着修改或直接核对。"
+                  : "已恢复上次的草稿。这次订正只计练习，不算独立通过。"}
               </p>
             ) : null}
 
@@ -474,11 +479,36 @@ export function ClosedBookShutter({ attempt, draft, actions, suppressPrimary }: 
                     </div>
                     {draft.customPhoto ? (
                       <div data-testid="photo-blind-confirm-strip" className="v19-well space-y-2 p-3 text-cap">
-                        <p className="font-medium text-studio-pine">
-                          {draft.photoBlindBusy
-                            ? "正在一阶段无答案盲认你的手写草稿…"
-                            : "已载入你的实拍草稿：核对下方盲认步骤（低把握符号可直接点改）后即可规则判分"}
-                        </p>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="font-medium text-studio-pine">
+                            {draft.photoBlindBusy
+                              ? "正在识别。你可以直接填写，识别结果不会覆盖你输入的内容。"
+                              : draft.photoBlindError
+                                ? "请核对照片上的步骤"
+                                : "请对照照片核对步骤和结果，识别错的地方可以直接改。"}
+                          </p>
+                          {draft.photoBlindBusy && actions.onManualPhoto && (
+                            <button type="button" onClick={actions.onManualPhoto}
+                              className="min-h-11 text-sm font-medium text-studio-pine underline underline-offset-4">
+                              不等识别，手动填写
+                            </button>
+                          )}
+                          {draft.photoBlindError && actions.onRetryBlindPhoto && !draft.photoBlindBusy ? (
+                            <button
+                              type="button"
+                              data-testid="retry-blind-photo-btn"
+                              onClick={actions.onRetryBlindPhoto}
+                              className="min-h-8 rounded-pill border border-line-strong bg-surface px-3 text-micro font-medium text-text hover:text-studio-pine"
+                            >
+                              重试盲认
+                            </button>
+                          ) : null}
+                        </div>
+                        {draft.photoBlindError ? (
+                          <p role="alert" data-testid="photo-blind-error" className="text-micro text-danger">
+                            {draft.photoBlindError}
+                          </p>
+                        ) : null}
                         {draft.photoBlindUncertainties?.length ? (
                           <p className="text-micro text-text-2">
                             待你一眼确认：{draft.photoBlindUncertainties.join("；")}
@@ -517,7 +547,7 @@ export function ClosedBookShutter({ attempt, draft, actions, suppressPrimary }: 
                       </div>
                     ) : (
                       <p className="text-micro text-text-3">
-                        当前为演示草稿（仅体验定位与改字核对，记 ○）；切换「打字分步」或拍实稿转录作答可独立拿 ●。
+                        演示和照片核对都只记为练习 ○。换一道新题，独立完成后再点亮 ●。
                       </p>
                     )}
                   </div>
@@ -720,6 +750,11 @@ export function ClosedBookShutter({ attempt, draft, actions, suppressPrimary }: 
                   {!verifiedByRules ? (
                     <>
                       <span>暂未经过规则核对 · 做完记 </span>
+                      <MasteryDot solid={false} />
+                    </>
+                  ) : draft.customPhoto ? (
+                    <>
+                      <span>照片核对只记为练习 </span>
                       <MasteryDot solid={false} />
                     </>
                   ) : canEarnSolid ? (
