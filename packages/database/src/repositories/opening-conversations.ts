@@ -476,9 +476,17 @@ export function createOpeningConversationRepository(sql: Sql) {
             ) t
             CROSS JOIN LATERAL (SELECT ${turnUsesDeletedSource(db)} AS deleted_source,
               ${turnUsesInactiveMisconception(db)} AS inactive_misconception OFFSET 0) display_authority
-            LEFT JOIN opening_tutor_jobs j ON j.assistant_turn_id=t.id AND j.workspace_id=t.workspace_id
-            LEFT JOIN agent_runs task ON task.source_turn_id=t.id AND task.conversation_id=c.id
-              AND task.workspace_id=c.workspace_id AND task.user_id=c.owner_user_id
+            LEFT JOIN opening_tutor_jobs j
+              ON j.assistant_turn_id=t.id AND t.role='assistant'
+              AND j.workspace_id=t.workspace_id
+              AND j.conversation_id=t.conversation_id
+            -- A saved question and its paired reply share a timestamp. Either can sort last.
+            -- Resolve only that pair, so a later ordinary question stays in chat.
+            LEFT JOIN agent_runs task
+              ON task.source_turn_id=COALESCE(j.user_turn_id,t.id)
+              AND task.conversation_id=c.id
+              AND task.workspace_id=c.workspace_id
+              AND task.user_id=c.owner_user_id
               AND task.privacy_epoch=(SELECT privacy_epoch FROM workspaces WHERE id=c.workspace_id)
               AND NOT display_authority.deleted_source AND NOT display_authority.inactive_misconception
         ) preview ON true

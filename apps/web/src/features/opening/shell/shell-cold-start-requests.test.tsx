@@ -21,7 +21,7 @@ vi.mock("../v3/motion/view-transition", () => ({
 
 const initialBootstrap = { userLabel: "学生", dueCount: 7 };
 const reviews = "/api/opening/reviews?limit=1";
-const history = "/api/opening/conversations";
+const history = "/api/opening/conversations?includeAgentRuns=1";
 const summary = {
   id: "11111111-1111-4111-8111-111111111111",
   title: "矩阵问题",
@@ -29,10 +29,11 @@ const summary = {
   updatedAt: "2026-11-30T00:00:00.000Z",
   lastTurnPreview: null,
 };
+const task = { ...summary, id: crypto.randomUUID(), agentRun: { id: crypto.randomUUID(), status: "completed" } };
 const fetchSpy = vi.fn(async (input: RequestInfo | URL) => {
   switch (String(input)) {
     case reviews: return Response.json({ total: 3 });
-    case history: return Response.json([summary]);
+    case history: return Response.json([summary, task]);
     case "/api/reviews/count": return Response.json({ count: 6 });
     case "/api/opening/health": return Response.json({ commit: "362cd928", builtAt: "2026-11-30T00:00:00.000Z" });
     default: return new Response(null, { status: 404 });
@@ -88,10 +89,12 @@ describe("Opening shell cold start", () => {
 
   it("loads recent conversations when More opens", async () => {
     await renderShell();
-    expect(requests()).not.toContain(history);
+    expect(requests()).toEqual([reviews]);
     await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="更多"]')!.click());
-    expect(requests().filter(url => url === history)).toEqual([history]);
-    expect(document.querySelector('[role="dialog"] [aria-label="最近对话"]')?.textContent).toContain(summary.title);
+    expect(requests().filter(url => String(url).startsWith("/api/opening/conversations"))).toEqual([history]);
+    const recent = document.querySelector('[role="dialog"] [aria-label="最近对话"]');
+    expect(recent?.querySelector(`a[href="/opening/agent?conversation=${summary.id}"]`)?.textContent).toBe(summary.title);
+    expect(recent?.querySelector(`a[href="/opening/agent?conversation=${task.id}&run=${task.agentRun.id}"]`)?.textContent).toBe(`任务 · ${task.title}`);
   });
 
   it.each(["keyboard", "button"])("opens the command palette by %s without issuing a content search", async trigger => {

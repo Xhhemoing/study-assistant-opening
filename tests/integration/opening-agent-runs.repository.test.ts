@@ -39,11 +39,16 @@ function insertMarker(title: string) {
 
 describe("opening agent runs", () => {
   it("links only the owner's latest turn to its own run in history", async () => {
-    const { run, scope, sql } = await seed();
+    const { run, scope, sql, repo, input } = await seed();
     const history = createOpeningConversationRepository(sql);
     const row = async () => (await history.listSummaries(scope)).find(item => item.id === run.conversationId);
     expect((await row())?.agentRun).toEqual({ id: run.id, status: run.status });
     expect((await history.listSummaries(fixture.otherScope)).some(item => item.id === run.conversationId)).toBe(false);
+    const pair = await history.appendSavedTurn({ scope, conversationId: run.conversationId, text: "second task", mode: "explain",
+      clientKey: randomUUID(), sourceIds: [], learningSessionId: null, currentPage: null, chunkId: null });
+    const { run: second } = await repo.createOrReplayRun(scope, { ...input, sourceTurnId: pair.turnId });
+    await sql`UPDATE opening_turns SET created_at=now()+interval '100 milliseconds' WHERE id=${pair.assistantTurnId}`;
+    expect((await row())?.agentRun?.id).toBe(second.id);
     await sql`INSERT INTO opening_turns(id,workspace_id,conversation_id,role,text,mode,status,created_at)
       VALUES (${randomUUID()},${scope.workspaceId},${run.conversationId},'user','follow-up','explain','complete',now()+interval '1 second')`;
     expect(await row()).toMatchObject({ lastTurnPreview: "follow-up" });

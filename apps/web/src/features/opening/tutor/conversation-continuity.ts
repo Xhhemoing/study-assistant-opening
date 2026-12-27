@@ -1,6 +1,6 @@
 /** RU-02: discovery + server-assembled bounded history for provider continuity. */
 
-import type { Citation, ConversationSummary as Summary } from "@aistudy/contracts";
+import type { Citation } from "@aistudy/contracts";
 import {
   type AuthorizedChunk,
   type PageSelectionInput,
@@ -22,7 +22,13 @@ export type ResumeHistoryTurn = {
   citations: Citation[];
 };
 
-export type ConversationSummaryInput = Summary;
+export type ConversationSummaryInput = {
+  id: string;
+  title: string;
+  courseId: string | null;
+  updatedAt: string;
+  lastTurnPreview: string | null;
+};
 
 export type ConversationSummary = ConversationSummaryInput;
 
@@ -64,7 +70,6 @@ export function buildBoundedHistory(
 
 export function toConversationSummary(
   input: ConversationSummaryInput,
-  includeAgentRuns = false,
 ): ConversationSummary {
   return {
     id: input.id,
@@ -72,7 +77,6 @@ export function toConversationSummary(
     courseId: input.courseId,
     updatedAt: input.updatedAt,
     lastTurnPreview: input.lastTurnPreview,
-    ...(includeAgentRuns && input.agentRun ? { agentRun: input.agentRun } : {}),
   };
 }
 
