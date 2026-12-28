@@ -23,6 +23,7 @@ import {
 import { FreeExploreSideSlot, pushDrillNode, type DrillNode } from "./free-explore/free-explore-side-slot";
 import { MindScapeModal } from "./free-explore/mindscape-modal";
 import { StudyCanvas } from "./study-canvas";
+import { DepthScalePopover } from "./depth-scale-control";
 import { VoiceTutor } from "./voice-tutor";
 import { bindCanvas, canvasKey } from "./canvas-storage";
 import { AgentGreeting, ExplorationEmptyState } from "./exploration-empty-state";
@@ -1913,6 +1914,12 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
               appendToQuestion(text);
               if (ordinaryQuestion && !modePrefill && !purposePrefill && !studyContext?.activityId) switchTeachingMode("think_together", true);
             }} />
+          {agent ? (
+            <DepthScalePopover
+              disabled={composerBusy || waitingForUnknown}
+              onApplyPrompt={hint => appendToQuestion(hint)}
+            />
+          ) : null}
           <StudyCanvas key={canvasScope ?? "ephemeral"} scope={canvasScope} material={sheet.material} original={original} question={sheet.question}
             onCreate={privacy === "saved" && !conversationId && !learningAttempt ? () => ensureConversation(true) : undefined}
             reopen={!!createdForCanvas && createdForCanvas === canvasScope}

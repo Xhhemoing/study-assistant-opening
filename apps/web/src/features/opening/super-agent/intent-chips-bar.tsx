@@ -65,9 +65,9 @@ export function IntentChipsBar({ mode, disabled, onPrefill, prompts }: {
                 data-intent-chip-kind="prefill"
                 data-intent-chip-id={chip.id}
                 onClick={() => onPrefill(chip.prompt)}
-                className="inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-pill border border-line/80 bg-surface px-3 py-1 text-left text-meta text-text-2 transition-colors hover:border-line-strong hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:pointer-events-none disabled:opacity-45"
+                className="inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-[18px] border border-line bg-surface px-3.5 py-1 text-left text-xs font-medium text-text transition-colors hover:border-studio-pine/45 hover:bg-studio-pine-soft/45 hover:text-studio-pine focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-studio-pine disabled:pointer-events-none disabled:opacity-45"
               >
-                <IntentChipGlyph icon={chip.icon} className="shrink-0 text-accent" />
+                <IntentChipGlyph icon={chip.icon} className="shrink-0 text-studio-pine" />
                 <span className="truncate">{chip.label}</span>
               </button>
             </li>
@@ -81,11 +81,11 @@ export function IntentChipsBar({ mode, disabled, onPrefill, prompts }: {
               prefetch={false}
               data-intent-chip-kind="navigate"
               data-intent-chip-id={chip.id}
-              className="group inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-pill border border-line/80 bg-surface-2/60 px-3 py-1 text-left text-meta font-medium text-text-2 transition-colors hover:border-line-strong hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              className="group inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-[18px] border border-line bg-surface px-3.5 py-1 text-left text-xs font-medium text-text-2 transition-colors hover:border-studio-pine/45 hover:bg-studio-pine-soft/45 hover:text-studio-pine focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-studio-pine"
             >
               <IntentChipGlyph
                 icon={chip.icon}
-                className="shrink-0 text-text-2 transition-colors group-hover:text-accent"
+                className="shrink-0 text-studio-pine transition-colors"
               />
               <span className="truncate">{chip.label}</span>
               <ArrowUpRight

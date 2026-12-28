@@ -122,10 +122,10 @@ export function TodayAskBar({ collapseIfIdle = false }: { collapseIfIdle?: boole
 
   // Resolving a pending activity lookup must not close the editor under a learner.
   if (collapseIfIdle && !engaged && !draft && !dragActive && !uploading && !uploadError && !uploadStatus) return null;
-  return <div className="space-y-2 group-data-[focus=true]/workspace:hidden" data-today-ask="true" onFocusCapture={() => setEngaged(true)}>
+  return <div className="space-y-2.5 group-data-[focus=true]/workspace:hidden" data-today-ask="true" onFocusCapture={() => setEngaged(true)}>
     <form
-      className={`flex flex-wrap items-center gap-2 rounded-panel border p-2 pl-3 shadow-card transition-[border-color,background-color,box-shadow] duration-150 ease-out-strong focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20 ${
-        dragActive ? "border-accent bg-accent-soft/40 ring-2 ring-accent/20" : "border-line bg-surface"
+      className={`flex flex-wrap items-center gap-2 rounded-[16px] border p-2 pl-3.5 transition-[border-color,background-color,box-shadow] duration-150 ease-out-strong focus-within:border-studio-pine focus-within:ring-2 focus-within:ring-studio-pine-soft ${
+        dragActive ? "border-studio-pine bg-studio-pine-soft/45 ring-2 ring-studio-pine-soft" : "border-line bg-surface"
       }`}
       aria-busy={uploading}
       onDragOver={event => {
@@ -170,24 +170,24 @@ export function TodayAskBar({ collapseIfIdle = false }: { collapseIfIdle?: boole
           if (files.length > 0) void launchFilesAnalysis(files);
         }}
       />
-      <span className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-ai-2 shadow-[inset_0_1px_0_rgb(255_255_255/0.35)]" aria-hidden="true">
+      <span className="flex size-8 shrink-0 items-center justify-center rounded-[10px] bg-studio-pine-soft text-studio-pine" aria-hidden="true">
         <Sparkles aria-hidden="true" size={16} />
       </span>
       <input ref={inputRef} aria-label="向 AI 提问" placeholder={dragActive ? "松开即可上传资料并启动深度分析…" : "说一句想法、拖入资料/粘贴截图，或直接问任何一段…"} value={draft} disabled={uploading} onChange={event => setDraft(event.target.value)} onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }} onKeyDown={event => {
         if (event.key === "Enter" && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault();
       }} className="min-h-10 min-w-0 flex-1 bg-transparent text-ui text-text placeholder:text-text-3 focus-visible:outline-none disabled:opacity-60" />
       <kbd aria-hidden="true" className="kbd-cap hidden sm:inline-flex">⌘J</kbd>
-      <button type="button" className={`${ui.secondary} border-accent/30 bg-accent-soft text-accent hover:border-accent/60`} disabled={uploading} onClick={() => fileInputRef.current?.click()}>
+      <button type="button" className="inline-flex min-h-9 items-center gap-1.5 rounded-[10px] bg-studio-pine-soft px-3 text-xs font-medium text-studio-pine transition-colors hover:bg-studio-pine hover:text-studio-on-pine disabled:opacity-45" disabled={uploading} onClick={() => fileInputRef.current?.click()}>
         <Upload size={14} aria-hidden="true" />上传资料即分析
       </button>
-      <button type="submit" className={ui.secondary} disabled={!draft.trim() || uploading}>继续提问</button>
+      <button type="submit" className="inline-flex min-h-9 items-center rounded-[10px] bg-studio-pine px-3.5 text-xs font-medium text-studio-on-pine transition-opacity hover:opacity-90 disabled:bg-surface-2 disabled:text-text-3" disabled={!draft.trim() || uploading}>继续提问</button>
     </form>
-    {uploadStatus ? <p role="status" className="px-1 text-xs text-accent">{uploadStatus}</p> : null}
+    {uploadStatus ? <p role="status" className="px-1 text-xs text-studio-pine">{uploadStatus}</p> : null}
     {uploadError ? <p role="alert" className="px-1 text-xs text-danger">{uploadError}</p> : null}
-    <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+    <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
       <IntentChipsBar mode="today" prompts={TODAY_QUICK_INTENTS} disabled={uploading}
         onPrefill={text => { setDraft(text); inputRef.current?.focus(); }} />
-      <Link href="/opening/settings/connections" className={ui.quiet}>外部资料源</Link>
+      <Link href="/opening/settings/connections" className="text-xs font-medium text-text-3 transition-colors hover:text-studio-pine">外部资料源</Link>
     </div>
   </div>;
 }
@@ -489,8 +489,9 @@ export function TodayDashboard({
   // 今天已学完一节且没有进行中的小节：卡片说清楚已学完，主按钮改为接着学下一节。
   const { finishedToday, courseStudyHref, activityHref, sessionHref } =
     todayStudyLinks(state, currentActivity, activities, timeZone);
+  const pinePrimaryClass = "inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-[10px] bg-studio-pine px-4 text-sm font-medium text-studio-on-pine transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-studio-pine focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-45";
   const sessionPrimary = sessionHref && dueCardCount > 0
-    ? <Link className={buttonClass} data-today-primary-cta="true" data-today-session="true" href={sessionHref}>{finishedToday ? `先复习 ${dueCardCount} 张卡，再学下一节` : `开始学习 · 先复习 ${dueCardCount} 张卡`}</Link>
+    ? <Link className={pinePrimaryClass} data-today-primary-cta="true" data-today-session="true" href={sessionHref}>{finishedToday ? `先复习 ${dueCardCount} 张卡，再学下一节` : `开始学习 · 先复习 ${dueCardCount} 张卡`}</Link>
     : null;
   const heading = <div className="group-data-[focus=true]/workspace:hidden"><V3PageHeader title={planning ? "学习安排" : "今日学习"} fact={<time dateTime={localDateKey(new Date(), timeZone)}>{friendlyTodayLabel(new Date(), timeZone)}</time>} /></div>;
   const noStudyYet = noCourses && !currentActivity && !state.continueItem;
@@ -503,11 +504,11 @@ export function TodayDashboard({
       <div className="flex min-h-full flex-col bg-bg text-text">
         {heading}
         {!planning ? (
-          <div className="mx-auto flex w-full max-w-[1040px] shrink-0 flex-col gap-6 px-4 py-6 sm:px-6">
+          <div className="mx-auto flex w-full max-w-[1040px] shrink-0 flex-col gap-7 px-4 pb-12 pt-2 sm:px-6">
             {state.courses?.status === "error" ? <p role="status" className="text-xs text-warn">课程暂时无法读取。<Link className={ui.quiet} href="/opening/today">重新读取</Link></p> : null}
             <div ref={nextStepMetrics.ref} onClickCapture={event => {
               if ((event.target as Element).closest('[data-today-primary-cta="true"]')) nextStepMetrics.clicked();
-            }} className={`flex flex-col gap-4 ${ctaFocusNonce > 0 && !currentActivity?.courseId ? "group-data-[focus=true]/workspace:hidden" : ""}`}>
+            }} className={`flex flex-col gap-5 ${ctaFocusNonce > 0 && !currentActivity?.courseId ? "group-data-[focus=true]/workspace:hidden" : ""}`}>
               {firstCourse ? <TodayNoCourses /> : currentActivity || state.continueItem || currentCourse ? <TodayLearningContext
                 estimateMinutes={activityEstimate?.activityId === currentActivity?.id ? activityEstimate?.minutes : null}
                 item={state.continueItem}
@@ -520,33 +521,32 @@ export function TodayDashboard({
                 primaryAction={writingTarget ? (
                   <button
                     type="button"
-                    className={buttonClass}
+                    className={pinePrimaryClass}
                     data-today-primary-cta="true"
                     onClick={() => void runPrimaryCta()}
                     disabled={ctaBusy || activityLoad === "loading"}
                   >
                     {ctaLabel}
                   </button>
-                ) : sessionPrimary ?? (currentActivity?.courseId ? <Link className={buttonClass} href={activityHref} data-today-primary-cta="true">继续：{currentActivity.intentSummary}</Link> : currentActivity ? (
+                ) : sessionPrimary ?? (currentActivity?.courseId ? <Link className={pinePrimaryClass} href={activityHref} data-today-primary-cta="true">继续：{currentActivity.intentSummary}</Link> : currentActivity ? (
                   <button
                     type="button"
-                    className={buttonClass}
+                    className={pinePrimaryClass}
                     data-today-primary-cta="true"
                     onClick={() => void runPrimaryCta()}
                     disabled={ctaBusy || activityLoad === "loading"}
                   >
                     {ctaBusy ? "处理中…" : ctaLabel}
                   </button>
-                ) : state.continueItem ? <button type="button" className={buttonClass} data-today-primary-cta="true" disabled={ctaBusy || activityLoad === "loading"} onClick={() => void runPrimaryCta()}>{ctaBusy ? "处理中…" : "开始学习"}</button> : currentCourse ? <Link className={buttonClass} href={courseStudyHref} data-today-primary-cta="true">{finishedToday ? "学下一节" : "开始学习"}</Link> : null)}
+                ) : state.continueItem ? <button type="button" className={pinePrimaryClass} data-today-primary-cta="true" disabled={ctaBusy || activityLoad === "loading"} onClick={() => void runPrimaryCta()}>{ctaBusy ? "处理中…" : "开始学习"}</button> : currentCourse ? <Link className={pinePrimaryClass} href={courseStudyHref} data-today-primary-cta="true">{finishedToday ? "学下一节" : "开始学习"}</Link> : null)}
                 secondaryAction={
-                  <Link href={assistantHref} className={ui.quiet}>
+                  <Link href={assistantHref} className="inline-flex min-h-10 items-center rounded-[10px] px-3 text-sm font-medium text-studio-pine transition-colors hover:bg-surface/65">
                     自由对话
                   </Link>
                 }
               /> : activityLoad === "loading" ? <div className="py-5"><ThinkingLine label="正在读取今日学习…" /></div> : activityLoad === "ready" ? <EmptyState title="从课程继续学习" description="选择一门课程，开始阅读或练习。" action={<Link className={buttonClass} href="/opening/courses">选择课程</Link>} /> : null}
               <TodayAskBar collapseIfIdle={firstCourse} />
               <TodayPriorityActions todayState={state} dueCardCount={dueCardCount} timeZone={timeZone} activities={activities} />
-              {!hideEmptyChrome ? <TodayPracticeEntry /> : null}
               {ctaError ? (
                 <p className="text-xs text-danger" role="alert">{ctaError}</p>
               ) : null}
@@ -556,23 +556,30 @@ export function TodayDashboard({
                 </p>
               ) : null}
             </div>
-            {!firstCourse && (!noCourses || currentActivity || state.continueItem) ? <TodayProgress api={api} timeZone={timeZone} reloadToken={reloadToken} decision={capabilities.adaptivePlanning ? (plan, tasks) => (
-              <div className="space-y-3 group-data-[focus=true]/workspace:hidden">
-                {plan.replanOffer?.offer ? <LocalReplanCard key={plan.replanOffer.dismissalKey} api={api} date={plan.date}
-                  acceptedVersion={plan.acceptedVersion} blocks={plan.blocks} tasks={tasks} reason={plan.replanOffer.reason}
-                  dismissalKey={plan.replanOffer.dismissalKey} timeZone={timeZone} onChanged={rereadQueue} />
-                  : <ActionDigest api={api} onChanged={rereadQueue} onAdjust={() => window.location.assign("/opening/settings/learning?planning=1#planning")} />}
-                <CoachPlanControl key={plan.date} api={api} date={plan.date} draft={plan.dailyDraft ?? null} onChanged={rereadQueue}
-                  onPrepare={!plan.acceptedVersion && !plan.dailyDraft && !plan.dailyDraftSkippedReason ? async () => {
-                    const prepared = await api.getToday(plan.date, { prepareDraft: true });
-                    if (prepared.dailyDraftSkippedReason === "no_settings") throw new Error("请先在学习安排中设置可用时间。");
-                    rereadQueue();
-                  } : undefined} />
+            {!hideEmptyChrome ? (
+              <div className="grid gap-8 lg:grid-cols-[1.25fr_1fr] lg:items-start">
+                <div className="space-y-6">
+                  {state.courses?.status === "ready" ? <TodayCourseList courses={state.courses.items} /> : null}
+                  {!firstCourse && (!noCourses || currentActivity || state.continueItem) ? <TodayProgress api={api} timeZone={timeZone} reloadToken={reloadToken} decision={capabilities.adaptivePlanning ? (plan, tasks) => (
+                    <div className="space-y-3 group-data-[focus=true]/workspace:hidden">
+                      {plan.replanOffer?.offer ? <LocalReplanCard key={plan.replanOffer.dismissalKey} api={api} date={plan.date}
+                        acceptedVersion={plan.acceptedVersion} blocks={plan.blocks} tasks={tasks} reason={plan.replanOffer.reason}
+                        dismissalKey={plan.replanOffer.dismissalKey} timeZone={timeZone} onChanged={rereadQueue} />
+                        : <ActionDigest api={api} onChanged={rereadQueue} onAdjust={() => window.location.assign("/opening/settings/learning?planning=1#planning")} />}
+                      <CoachPlanControl key={plan.date} api={api} date={plan.date} draft={plan.dailyDraft ?? null} onChanged={rereadQueue}
+                        onPrepare={!plan.acceptedVersion && !plan.dailyDraft && !plan.dailyDraftSkippedReason ? async () => {
+                          const prepared = await api.getToday(plan.date, { prepareDraft: true });
+                          if (prepared.dailyDraftSkippedReason === "no_settings") throw new Error("请先在学习安排中设置可用时间。");
+                          rereadQueue();
+                        } : undefined} />
+                    </div>
+                  ) : undefined} /> : null}
+                </div>
+                <TodayPracticeEntry />
               </div>
-            ) : undefined} /> : null}
-            {!hideEmptyChrome && state.courses?.status === "ready" ? <TodayCourseList courses={state.courses.items} /> : null}
-            {hideEmptyChrome ? null : <details className="group rounded-card border border-line bg-surface px-4 py-3 shadow-card group-data-[focus=true]/workspace:hidden">
-              <summary className="flex cursor-pointer list-none items-center justify-between gap-2 text-sm font-medium text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden">
+            ) : null}
+            {hideEmptyChrome ? null : <details className="group border-t border-line pt-4 group-data-[focus=true]/workspace:hidden">
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-2 py-1 text-sm font-medium text-text-2 hover:text-studio-pine focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-studio-pine [&::-webkit-details-marker]:hidden">
                 <span>调整今日负荷与长期排程</span>
                 <ChevronDown size={16} aria-hidden="true" className="shrink-0 text-text-3 transition-transform duration-150 group-open:rotate-180" />
               </summary>

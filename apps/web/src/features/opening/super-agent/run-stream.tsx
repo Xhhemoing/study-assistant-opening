@@ -238,73 +238,122 @@ export function SuperAgentRunStream({
     });
   }
 
+  const steerBlock = unavailable ? (
+    <div
+      role="alert"
+      data-super-agent-run-unavailable="true"
+      className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-warn/30 bg-warn-soft px-4 py-3 text-meta text-warn"
+    >
+      <div className="flex items-start gap-2">
+        <AlertTriangle size={16} aria-hidden="true" className="mt-0.5 shrink-0" />
+        <span>当前任务记录已不可用，请清除当前视图并重新发起新任务。</span>
+      </div>
+      <button
+        type="button"
+        onClick={onReset}
+        className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[10px] border border-warn/40 bg-surface px-3 text-cap font-medium text-text hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-studio-pine"
+      >
+        <RotateCcw size={13} aria-hidden="true" />
+        <span>清除并开始新任务</span>
+      </button>
+    </div>
+  ) : (
+    <form
+      onSubmit={event => void submitSteer(event)}
+      aria-label="中途调整或取消任务"
+      className="flex flex-wrap items-center gap-2 rounded-[15px] border border-line bg-surface px-3 py-1.5 transition-colors focus-within:border-studio-pine focus-within:ring-2 focus-within:ring-studio-pine-soft"
+    >
+      <input
+        type="text"
+        aria-label="调整任务方向"
+        value={steerDraft}
+        onChange={event => setSteerDraft(event.target.value)}
+        placeholder={
+          active
+            ? "随时调整方向，例如：先只做第 3 章、题量减半…"
+            : "继续补充方向，例如：把第 2 题换成计算题…"
+        }
+        className="min-h-9 min-w-0 flex-1 bg-transparent px-1 text-base text-text placeholder:text-text-3 focus:outline-none sm:text-sm"
+      />
+      <button
+        type="submit"
+        disabled={!steerDraft.trim() || steering || cancelling}
+        className="inline-flex h-8 items-center gap-1.5 rounded-[10px] bg-studio-pine-soft px-3 text-xs font-medium text-studio-pine transition-colors hover:bg-studio-pine hover:text-studio-on-pine focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-studio-pine disabled:pointer-events-none disabled:bg-surface-2 disabled:text-text-3"
+      >
+        <CornerDownLeft size={13} aria-hidden="true" />
+        <span>{steering ? "调整中…" : "调整方向"}</span>
+      </button>
+      {active ? (
+        <button
+          type="button"
+          disabled={cancelling || steering}
+          onClick={() => void onCancel()}
+          className="inline-flex h-8 items-center gap-1.5 rounded-[10px] border border-danger/35 bg-surface px-3 text-xs font-medium text-danger hover:bg-danger-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger/50 disabled:pointer-events-none disabled:opacity-45"
+        >
+          <Square size={12} aria-hidden="true" />
+          <span>{cancelling ? "取消中…" : "取消任务"}</span>
+        </button>
+      ) : null}
+    </form>
+  );
+
   return (
     <section
       aria-label="学习任务进度"
       data-super-agent-run={run.id}
       data-run-status={run.status}
-      className="space-y-4"
+      className="space-y-5"
     >
-      {/* Run header & live step progress pills */}
-      <div className="space-y-4 rounded-panel border border-line bg-surface p-5 shadow-card">
+      {/* Editorial borderless task header & horizontal step timeline (matches xueye-studio.html .taskDetail) */}
+      <div className="space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0 flex-1 space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2">
+          <div className="min-w-0 flex-1 space-y-2">
+            <div className="flex flex-wrap items-center gap-2.5 text-xs">
               {unavailable ? (
                 <span
                   role="status"
-                  className="inline-flex items-center gap-1.5 rounded-pill bg-warn-soft px-2.5 py-0.5 text-cap font-medium text-warn"
+                  className="inline-flex items-center gap-1.5 font-medium text-warn"
                 >
-                  <AlertTriangle size={12} aria-hidden="true" />
+                  <AlertTriangle size={13} aria-hidden="true" />
                   <span>记录已不可用</span>
                 </span>
               ) : (
                 <RunStatusBadge status={run.status} />
               )}
               {run.revision > 1 ? (
-                <span className="rounded-pill bg-surface-2 px-2.5 py-0.5 text-cap font-medium tabular-nums text-text-2">
-                  第 {run.revision} 轮调整
+                <span className="text-text-3 tabular-nums">
+                  · 第 {run.revision} 轮调整
                 </span>
               ) : null}
             </div>
-            <h2 className="break-words text-title font-semibold text-text">{run.goalSummary}</h2>
+            <h2 className="break-words font-serif text-[24px] font-semibold leading-snug tracking-[0.01em] text-text sm:text-[28px]">
+              {run.goalSummary}
+            </h2>
             {run.steerInstruction ? (
-              <p className="inline-flex max-w-full items-center gap-1.5 rounded-ctl bg-surface-2 px-2.5 py-1 text-cap text-text-2">
-                <Compass size={12} aria-hidden="true" className="shrink-0 text-accent" />
+              <p className="inline-flex max-w-full items-center gap-1.5 text-xs text-studio-pine">
+                <Compass size={13} aria-hidden="true" className="shrink-0" />
                 <span className="truncate">已调整方向：{run.steerInstruction}</span>
               </p>
             ) : null}
           </div>
 
-          {!active ? (
-            <div className="flex flex-wrap gap-2">
-            {canRestoreQuestion && onRestoreQuestion ? (
-              <button
-                type="button"
-                onClick={onRestoreQuestion}
-                disabled={restoreQuestionDisabled || steering || cancelling}
-                title={restoreQuestionDisabled ? "请先处理输入框中的草稿或附件" : undefined}
-                className="inline-flex h-8 items-center gap-1.5 rounded-pill border border-line bg-surface px-3 text-cap font-medium text-text hover:bg-surface-2 disabled:opacity-45"
-              >
-                <RotateCcw size={13} aria-hidden="true" />
-                <span>用任务摘要再编辑</span>
-              </button>
-            ) : null}
+          {!active && canRestoreQuestion && onRestoreQuestion ? (
             <button
               type="button"
-              onClick={onReset}
-              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-pill border border-line bg-surface px-3 text-cap font-medium text-text-2 hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              onClick={onRestoreQuestion}
+              disabled={restoreQuestionDisabled || steering || cancelling}
+              title={restoreQuestionDisabled ? "请先处理输入框中的草稿或附件" : undefined}
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[10px] border border-line bg-surface px-3 text-xs font-medium text-text hover:bg-studio-well disabled:opacity-45"
             >
               <RotateCcw size={13} aria-hidden="true" />
-              <span>开始新任务</span>
+              <span>用任务摘要再编辑</span>
             </button>
-            </div>
           ) : null}
         </div>
 
-        {/* Sub-task progress pills */}
+        {/* Borderless horizontal step timeline */}
         {run.steps.length > 0 ? (
-          <ul aria-label="子任务进度" className="flex flex-wrap gap-2">
+          <ul aria-label="子任务进度" className="flex flex-wrap items-center gap-x-5 gap-y-2 border-y border-line/70 py-2.5">
             {run.steps.map(step => (
               <li key={step.jobId}>
                 <button
@@ -312,98 +361,45 @@ export function SuperAgentRunStream({
                   onClick={() => openStepWorkshop(step)}
                   data-step-kind={step.stepKind}
                   data-step-state={step.state}
-                  className={`inline-flex min-h-8 items-center gap-1.5 rounded-pill border px-3 py-1 text-cap font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${stepPillTone(step.state)}`}
+                  className={`inline-flex min-h-8 items-center gap-1.5 rounded-[8px] px-1.5 py-1 text-[13px] font-medium transition-colors hover:bg-studio-well focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-studio-pine ${stepPillTone(step.state)}`}
                 >
                   <StepStateIcon state={step.state} />
                   <span>{STEP_KIND_LABELS[step.stepKind]}</span>
-                  <span className="text-text-2">· {STEP_STATE_LABELS[step.state]}</span>
+                  <span className="text-xs font-normal text-text-3">· {STEP_STATE_LABELS[step.state]}</span>
                 </button>
               </li>
             ))}
           </ul>
         ) : null}
 
-        {(active || visibleTrace.length > 0 || liveTools.length > 0) ? <details open={active} className="rounded-ctl border border-line bg-bg/60 px-3 py-2">
-          <summary className="flex cursor-pointer list-none items-center gap-2 text-meta font-medium text-text"><span className={active ? "size-2 rounded-full bg-accent motion-safe:animate-pulse" : "size-2 rounded-full bg-text-3"} aria-hidden="true" />思考与执行过程</summary>
-          <div className="mt-2 space-y-2 text-cap text-text-2">
-            {active && visibleTrace.length === 0 && liveTools.length === 0 ? (
-              <p>· 正在阅读上下文与工作区状态…</p>
-            ) : null}
-            {visibleTrace.map((entry, index) => <p key={`${entry.phase}-${index}`}>· {entry.phase}{entry.detail ? `：${entry.detail}` : ""}</p>)}
-            {liveTools.length ? <p>· 已读取 {liveTools.join("、")}</p> : null}
-          </div>
-        </details> : null}
-
-        {/* Mid-flight steer & cancel bar (hidden when run is unavailable after 404) */}
-        {unavailable ? (
-          <div
-            role="alert"
-            data-super-agent-run-unavailable="true"
-            className="flex flex-wrap items-center justify-between gap-3 rounded-tile border border-warn/30 bg-warn-soft px-3.5 py-3 text-meta text-warn"
-          >
-            <div className="flex items-start gap-2">
-              <AlertTriangle size={16} aria-hidden="true" className="mt-0.5 shrink-0" />
-              <span>当前任务记录已不可用，请清除当前视图并重新发起新任务。</span>
+        {(active || visibleTrace.length > 0 || liveTools.length > 0) ? (
+          <details open={active} className="rounded-[10px] bg-studio-well/80 px-3.5 py-2.5">
+            <summary className="flex cursor-pointer list-none items-center gap-2 text-xs font-medium text-text-2 hover:text-text">
+              <span className={active ? "size-2 rounded-full bg-studio-pine motion-safe:animate-pulse" : "size-2 rounded-full bg-text-3"} aria-hidden="true" />
+              思考与执行过程
+            </summary>
+            <div className="mt-2 space-y-1.5 text-xs leading-6 text-text-2">
+              {active && visibleTrace.length === 0 && liveTools.length === 0 ? (
+                <p>· 正在阅读上下文与工作区状态…</p>
+              ) : null}
+              {visibleTrace.map((entry, index) => <p key={`${entry.phase}-${index}`}>· {entry.phase}{entry.detail ? `：${entry.detail}` : ""}</p>)}
+              {liveTools.length ? <p>· 已读取 {liveTools.join("、")}</p> : null}
             </div>
-            <button
-              type="button"
-              onClick={onReset}
-              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-pill border border-warn/40 bg-surface px-3 text-cap font-medium text-text hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-            >
-              <RotateCcw size={13} aria-hidden="true" />
-              <span>清除并开始新任务</span>
-            </button>
-          </div>
-        ) : (
-          <form
-            onSubmit={event => void submitSteer(event)}
-            aria-label="中途调整或取消任务"
-            className="flex flex-wrap items-center gap-2 rounded-tile border border-line bg-bg/75 p-2"
-          >
-            <input
-              type="text"
-              aria-label="调整任务方向"
-              value={steerDraft}
-              onChange={event => setSteerDraft(event.target.value)}
-              placeholder={
-                active
-                  ? "随时调整方向，例如：先只做第 3 章、题量减半…"
-                  : "继续补充方向，例如：把第 2 题换成计算题…"
-              }
-              className="min-h-8 min-w-0 flex-1 bg-transparent px-2 text-base text-text placeholder:text-text-3 focus:outline-none sm:text-ui"
-            />
-            <button
-              type="submit"
-              disabled={!steerDraft.trim() || steering || cancelling}
-              className="inline-flex h-8 items-center gap-1.5 rounded-pill border border-line-strong bg-surface px-3 text-cap font-medium text-text shadow-card hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:pointer-events-none disabled:opacity-45"
-            >
-              <CornerDownLeft size={13} aria-hidden="true" />
-              <span>{steering ? "调整中…" : "调整方向"}</span>
-            </button>
-            {active ? (
-              <button
-                type="button"
-                disabled={cancelling || steering}
-                onClick={() => void onCancel()}
-                className="inline-flex h-8 items-center gap-1.5 rounded-pill border border-danger/40 bg-surface px-3 text-cap font-medium text-danger hover:bg-danger-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger/50 disabled:pointer-events-none disabled:opacity-45"
-              >
-                <Square size={12} aria-hidden="true" />
-                <span>{cancelling ? "取消中…" : "取消任务"}</span>
-              </button>
-            ) : null}
-          </form>
-        )}
+          </details>
+        ) : null}
+
+        {active || unavailable ? steerBlock : null}
 
         {actionError ? (
-          <p role="alert" className="rounded-ctl bg-warn-soft px-3 py-2 text-meta text-warn">
+          <p role="alert" className="rounded-[10px] bg-warn-soft px-3.5 py-2 text-meta text-warn">
             {actionError}
           </p>
         ) : null}
       </div>
 
-      {/* Auto-displayed read-only step result cards */}
+      {/* Editorial paper result sheet(s) (matches xueye-studio.html .resultpaper) */}
       {run.steps.some(step => step.result || step.error || step.state === "outcome_unknown") ? (
-        <div className="space-y-3" aria-label="任务产出结果">
+        <div className="space-y-4" aria-label="任务产出结果">
           {run.steps.map(step => {
             if (!step.result && !step.error && step.state !== "outcome_unknown") return null;
             const failureMessage = step.error ? stepFailureMessage(step) : null;
@@ -417,20 +413,20 @@ export function SuperAgentRunStream({
               <article
                 key={step.jobId}
                 aria-label={step.title}
-                className="space-y-3 rounded-tile border border-line bg-surface p-4 shadow-card"
+                className="space-y-4 rounded-[14px] border border-line bg-surface px-5 py-5 sm:px-7 sm:py-6"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-2">
+                  <div className="flex min-w-0 items-center gap-2.5">
                     <StepKindIcon kind={step.stepKind} />
-                    <h3 className="truncate text-ui-lg font-semibold text-text">{step.title}</h3>
-                    <span className="rounded-pill bg-surface-2 px-2 py-0.5 text-cap text-text-2">
+                    <h3 className="truncate font-serif text-[19px] font-semibold text-text">{step.title}</h3>
+                    <span className="rounded-[6px] bg-studio-pine-soft px-2 py-0.5 text-xs font-medium text-studio-pine">
                       {STEP_KIND_LABELS[step.stepKind]}
                     </span>
                   </div>
                   {hasWorkshopContent ? <button
                     type="button"
                     onClick={() => openStepWorkshop(step)}
-                    className="inline-flex h-7 items-center gap-1 rounded-pill border border-line bg-bg px-2.5 text-cap font-medium text-text-2 hover:border-line-strong hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                    className="inline-flex h-8 items-center gap-1 rounded-[9px] px-2.5 text-xs font-medium text-studio-pine transition-colors hover:bg-studio-pine-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-studio-pine"
                   >
                     <PanelRightOpen size={13} aria-hidden="true" />
                     <span>{workshopActionLabel(step.stepKind)}</span>
@@ -440,7 +436,7 @@ export function SuperAgentRunStream({
                 {step.state === "outcome_unknown" || step.result?.outcomeUnknownNotice ? (
                   <div
                     role="status"
-                    className="flex items-start gap-2 rounded-ctl border border-warn/30 bg-warn-soft px-3 py-2.5 text-meta text-warn"
+                    className="flex items-start gap-2 rounded-[10px] border border-warn/30 bg-warn-soft px-3.5 py-2.5 text-meta text-warn"
                   >
                     <AlertTriangle size={15} aria-hidden="true" className="mt-0.5 shrink-0" />
                     <span>
@@ -451,23 +447,23 @@ export function SuperAgentRunStream({
                 ) : null}
 
                 {failureMessage ? (
-                  <p role="alert" className="rounded-ctl bg-danger-soft px-3 py-2 text-meta text-danger">
+                  <p role="alert" className="rounded-[10px] bg-danger-soft px-3.5 py-2 text-meta text-danger">
                     {failureMessage}
                   </p>
                 ) : null}
 
                 {step.result?.sprintHeadline ? (
-                  <p className="rounded-ctl bg-accent-soft px-3 py-2 text-ui font-medium text-text">
+                  <p className="rounded-[10px] bg-studio-pine-soft px-3.5 py-2 text-ui font-medium text-studio-pine">
                     {step.result.sprintHeadline}
                   </p>
                 ) : null}
 
                 {summaryText && showSummary ? (
-                  <div className="text-ui leading-7 text-text-2">
+                  <div className="text-[15px] leading-[1.88] text-text">
                     <LearningProse text={summaryText} />
                     {step.stepKind === "cited_answer" && step.state === "succeeded" ? (
-                      <details>
-                        <summary className="mt-2 cursor-pointer text-sm text-text-2">讲解偏好</summary>
+                      <details className="mt-3">
+                        <summary className="cursor-pointer text-xs font-medium text-text-3 hover:text-studio-pine">讲解偏好</summary>
                         <ExplanationReceiptBar />
                       </details>
                     ) : null}
@@ -477,21 +473,21 @@ export function SuperAgentRunStream({
                 {step.result?.appActions?.length ? <AppActionCards actions={step.result.appActions} onExecute={action => executeAction(run.id, action.id)} /> : null}
 
                 {step.result?.blindQuizQuestions && step.result.blindQuizQuestions.length > 0 ? (
-                  <div className="space-y-2 rounded-ctl border border-line bg-bg/75 p-3">
+                  <div className="space-y-2.5 rounded-[12px] bg-studio-well/70 p-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-cap font-medium tabular-nums text-text-2">
+                      <span className="text-xs font-medium tabular-nums text-text-2">
                         已生成 {step.result.blindQuizQuestions.length} 道盲测自检题（暂不展示答案）
                       </span>
                       <button
                         type="button"
                         onClick={() => openStepWorkshop(step)}
-                        className="inline-flex h-7 items-center gap-1 rounded-pill bg-ink px-3 text-cap font-medium text-on-ink hover:bg-ink/90"
+                        className="inline-flex h-8 items-center gap-1.5 rounded-[10px] bg-studio-pine px-3 text-xs font-medium text-studio-on-pine hover:opacity-90"
                       >
-                        <ClipboardCheck size={12} aria-hidden="true" />
+                        <ClipboardCheck size={13} aria-hidden="true" />
                         <span>开始盲测</span>
                       </button>
                     </div>
-                    <ol className="list-decimal space-y-1 pl-4 text-meta text-text">
+                    <ol className="list-decimal space-y-1.5 pl-4 text-sm leading-6 text-text">
                       {step.result.blindQuizQuestions.slice(0, 3).map(question => (
                         <li key={question.questionId} className="break-words">
                           <LearningProse text={question.prompt} />
@@ -503,16 +499,16 @@ export function SuperAgentRunStream({
 
                 {typeof step.result?.candidateCardCount === "number" &&
                 step.result.candidateCardCount > 0 ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-ctl border border-line bg-bg/75 px-3 py-2.5">
-                    <span className="text-meta tabular-nums text-text-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] bg-studio-well/70 px-4 py-3">
+                    <span className="text-sm tabular-nums text-text-2">
                       已整理 {step.result.candidateCardCount} 张候选闪卡，待你确认后入库
                     </span>
                     <button
                       type="button"
                       onClick={() => openStepWorkshop(step)}
-                      className="inline-flex h-7 items-center gap-1 rounded-pill border border-line-strong bg-surface px-2.5 text-cap font-medium text-text hover:bg-surface-2"
+                      className="inline-flex h-8 items-center gap-1.5 rounded-[10px] border border-line bg-surface px-3 text-xs font-medium text-studio-pine hover:bg-studio-pine-soft"
                     >
-                      <Layers size={12} aria-hidden="true" />
+                      <Layers size={13} aria-hidden="true" />
                       <span>预览闪卡</span>
                     </button>
                   </div>
@@ -521,15 +517,15 @@ export function SuperAgentRunStream({
                 {/* Clickable citations & artifact refs opening right-hand workshop on demand */}
                 {step.result &&
                 (step.result.citations.length > 0 || step.result.artifactRefs.length > 0) ? (
-                  <div className="flex flex-wrap gap-1.5 pt-1">
+                  <div className="flex flex-wrap gap-2 border-t border-line/70 pt-3">
                     {step.result.citations.map((citation, index) => (
                       <button
                         key={`${citation.chunkId ?? citation.sourceId}-${citation.paragraph ?? index}-${index}`}
                         type="button"
                         onClick={() => openCitation(step, citation)}
-                        className="inline-flex h-7 items-center gap-1 rounded-pill border border-line bg-bg px-2.5 text-cap font-medium text-text-2 transition-colors hover:border-accent/50 hover:bg-accent-soft hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                        className="inline-flex h-8 items-center gap-1.5 rounded-[15px] border border-line bg-bg px-3 text-xs font-medium text-text-2 transition-colors hover:border-studio-pine/45 hover:bg-studio-pine-soft/50 hover:text-studio-pine focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-studio-pine"
                       >
-                        <BookOpen size={12} aria-hidden="true" className="text-accent" />
+                        <BookOpen size={12} aria-hidden="true" className="text-studio-pine" />
                         <span>
                           {step.result!.citations.length > 1 ? `[${index + 1}] ` : ""}{citation.label}
                           {citation.page ? ` · 第 ${citation.page} 页` : ""}{citation.paragraph ? ` · 第 ${citation.paragraph} 段` : ""}
@@ -543,7 +539,7 @@ export function SuperAgentRunStream({
                           key={`${ref.kind}-${ref.targetId}-${index}`}
                           type="button"
                           onClick={() => openArtifactRef(step, ref)}
-                          className="inline-flex h-7 items-center gap-1 rounded-pill border border-line bg-surface-2 px-2.5 text-cap font-medium text-text-2 transition-colors hover:border-line-strong hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                          className="inline-flex h-8 items-center gap-1.5 rounded-[15px] border border-line bg-surface px-3 text-xs font-medium text-text-2 transition-colors hover:border-studio-pine/45 hover:text-studio-pine focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-studio-pine"
                         >
                           <PanelRightOpen size={12} aria-hidden="true" />
                           <span>{ref.label ?? artifactRefDefaultLabel(ref.kind)}</span>
@@ -556,6 +552,8 @@ export function SuperAgentRunStream({
           })}
         </div>
       ) : null}
+
+      {!active && !unavailable ? steerBlock : null}
 
       {/* Explicit 1-click confirmation proposal cards */}
       {proposals.length > 0 ? (
@@ -591,30 +589,30 @@ export function SuperAgentRunStream({
 function RunStatusBadge({ status }: { status: AgentRunStatus }) {
   const tone =
     status === "completed"
-      ? "bg-accent-soft text-accent"
+      ? "text-studio-pine"
       : status === "failed" || status === "partial_failed"
-        ? "bg-danger-soft text-danger"
+        ? "text-danger"
         : status === "outcome_unknown"
-          ? "bg-warn-soft text-warn"
+          ? "text-warn"
           : status === "cancelled"
-            ? "bg-surface-2 text-text-2"
-            : "bg-accent-soft text-accent";
+            ? "text-text-2"
+            : "text-studio-pine";
 
   return (
     <span
       role="status"
-      className={`inline-flex items-center gap-1.5 rounded-pill px-2.5 py-0.5 text-cap font-medium ${tone}`}
+      className={`inline-flex items-center gap-1.5 text-xs font-medium ${tone}`}
     >
       {status === "running" ? (
-        <Loader2 size={12} aria-hidden="true" className="motion-safe:animate-spin" />
+        <Loader2 size={13} aria-hidden="true" className="motion-safe:animate-spin" />
       ) : status === "queued" ? (
-        <Clock size={12} aria-hidden="true" />
+        <Clock size={13} aria-hidden="true" />
       ) : status === "completed" ? (
-        <CheckCircle2 size={12} aria-hidden="true" />
+        <CheckCircle2 size={13} aria-hidden="true" />
       ) : status === "outcome_unknown" ? (
-        <AlertTriangle size={12} aria-hidden="true" />
+        <AlertTriangle size={13} aria-hidden="true" />
       ) : (
-        <XCircle size={12} aria-hidden="true" />
+        <XCircle size={13} aria-hidden="true" />
       )}
       <span>{RUN_STATUS_LABELS[status]}</span>
     </span>
@@ -624,48 +622,48 @@ function RunStatusBadge({ status }: { status: AgentRunStatus }) {
 function StepStateIcon({ state }: { state: AgentStepState }) {
   switch (state) {
     case "running":
-      return <Loader2 size={12} aria-hidden="true" className="text-accent motion-safe:animate-spin" />;
+      return <Loader2 size={13} aria-hidden="true" className="text-studio-pine motion-safe:animate-spin" />;
     case "queued":
-      return <Clock size={12} aria-hidden="true" className="text-text-2" />;
+      return <Clock size={13} aria-hidden="true" className="text-text-3" />;
     case "succeeded":
-      return <CheckCircle2 size={12} aria-hidden="true" className="text-accent" />;
+      return <CheckCircle2 size={13} aria-hidden="true" className="text-studio-pine" />;
     case "outcome_unknown":
-      return <AlertTriangle size={12} aria-hidden="true" className="text-warn" />;
+      return <AlertTriangle size={13} aria-hidden="true" className="text-warn" />;
     case "failed":
-      return <XCircle size={12} aria-hidden="true" className="text-danger" />;
+      return <XCircle size={13} aria-hidden="true" className="text-danger" />;
     case "cancelled":
-      return <Square size={11} aria-hidden="true" className="text-text-2" />;
+      return <Square size={12} aria-hidden="true" className="text-text-3" />;
   }
 }
 
 function StepKindIcon({ kind }: { kind: AgentStepKind }) {
   switch (kind) {
     case "sprint_draft":
-      return <CalendarClock size={16} aria-hidden="true" className="shrink-0 text-accent" />;
+      return <CalendarClock size={16} aria-hidden="true" className="shrink-0 text-studio-pine" />;
     case "blind_quiz":
-      return <ClipboardCheck size={16} aria-hidden="true" className="shrink-0 text-accent" />;
+      return <ClipboardCheck size={16} aria-hidden="true" className="shrink-0 text-studio-pine" />;
     case "candidate_cards":
-      return <Layers size={16} aria-hidden="true" className="shrink-0 text-accent" />;
+      return <Layers size={16} aria-hidden="true" className="shrink-0 text-studio-pine" />;
     case "cited_answer":
-      return <BookOpen size={16} aria-hidden="true" className="shrink-0 text-accent" />;
+      return <BookOpen size={16} aria-hidden="true" className="shrink-0 text-studio-pine" />;
     case "system_query":
-      return <Compass size={16} aria-hidden="true" className="shrink-0 text-accent" />;
+      return <Compass size={16} aria-hidden="true" className="shrink-0 text-studio-pine" />;
   }
 }
 
 function stepPillTone(state: AgentStepState): string {
   switch (state) {
     case "running":
-      return "border-accent/40 bg-accent-soft text-text hover:border-accent";
+      return "text-studio-pine";
     case "succeeded":
-      return "border-line bg-bg text-text hover:border-line-strong";
+      return "text-studio-pine";
     case "outcome_unknown":
-      return "border-warn/40 bg-warn-soft text-text hover:border-warn";
+      return "text-warn";
     case "failed":
-      return "border-danger/40 bg-danger-soft text-text hover:border-danger";
+      return "text-danger";
     case "cancelled":
     case "queued":
-      return "border-line bg-surface-2 text-text hover:border-line-strong";
+      return "text-text-2";
   }
 }
 

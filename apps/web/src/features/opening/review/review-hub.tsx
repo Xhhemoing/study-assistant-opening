@@ -45,9 +45,9 @@ export function sessionNext(search: string): { href: string; label: string } | u
 
 function ReviewTaskList({ items, upcoming = false }: { items: ReviewTask[]; upcoming?: boolean }) {
   const objectHref = useConversationObjectHref();
-  return <ul className="divide-y divide-line overflow-hidden rounded-card border border-line bg-surface shadow-card">{items.map(({ task, kind, href, availableAt }) => <li key={task.id} className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5 transition-colors duration-150 hover:bg-surface-2/60 sm:px-5">
-    <div className="min-w-0 flex-1 space-y-1"><p className="text-xs tabular-nums text-text-2">{kind === "retest" ? "已安排复测" : "补强练习"} · 约 {task.minutes} 分钟</p><h3 className="break-words text-sm font-medium text-text">{task.title}</h3>{task.skillLabel || task.retest?.skillLabel ? <p className="text-xs text-text-2">{task.retest?.skillLabel ?? task.skillLabel}</p> : null}{upcoming && availableAt ? <p className="text-xs tabular-nums text-text-3">最早开始：{new Date(availableAt).toLocaleString("zh-CN")}</p> : null}</div>
-    {!href ? <span className="text-xs text-text-2">课程关联不可用，请到今天查看任务</span> : upcoming ? <span className="rounded-pill bg-surface-2 px-2.5 py-1 text-xs text-text-2">尚未到时间</span> : <Link className={ui.primary} href={objectHref(href)}>{kind === "retest" ? "开始复测" : "开始补强"}</Link>}
+  return <ul className="divide-y divide-line border-t border-line">{items.map(({ task, kind, href, availableAt }) => <li key={task.id} className="flex flex-wrap items-center justify-between gap-4 py-3.5 transition-colors duration-150 hover:bg-studio-well/50">
+    <div className="min-w-0 flex-1 space-y-1"><p className="text-xs tabular-nums text-text-2">{kind === "retest" ? "已安排复测" : "补强练习"} · 约 {task.minutes} 分钟</p><h3 className="break-words text-[15px] font-medium text-text">{task.title}</h3>{task.skillLabel || task.retest?.skillLabel ? <p className="text-xs text-text-2">{task.retest?.skillLabel ?? task.skillLabel}</p> : null}{upcoming && availableAt ? <p className="text-xs tabular-nums text-text-3">最早开始：{new Date(availableAt).toLocaleString("zh-CN")}</p> : null}</div>
+    {!href ? <span className="text-xs text-text-2">课程关联不可用，请到今天查看任务</span> : upcoming ? <span className="rounded-[6px] bg-studio-well px-2.5 py-1 text-xs text-text-2">尚未到时间</span> : <Link className="inline-flex min-h-9 items-center rounded-[10px] bg-studio-pine px-3.5 text-xs font-medium text-studio-on-pine transition-opacity hover:opacity-90" href={objectHref(href)}>{kind === "retest" ? "开始复测" : "开始补强"}</Link>}
   </li>)}</ul>;
 }
 
@@ -341,29 +341,32 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
   const retestReadyCount = (groups?.ready.filter(i => i.kind === "retest").length ?? 0) + (handouts?.ready ?? 0);
   const retestUpcomingCount = (groups?.upcoming.filter(i => i.kind === "retest").length ?? 0) + (handouts?.upcoming ?? 0);
 
+  const pinePrimary = "inline-flex min-h-10 items-center justify-center rounded-[10px] bg-studio-pine px-4 text-sm font-medium text-studio-on-pine transition-opacity hover:opacity-90 disabled:pointer-events-none disabled:opacity-45";
+  const cleanSecondary = "inline-flex min-h-10 items-center justify-center rounded-[10px] border border-line bg-surface px-4 text-sm font-medium text-text transition-colors hover:border-studio-pine/45 hover:bg-studio-pine-soft/45 hover:text-studio-pine disabled:pointer-events-none disabled:opacity-45";
+
   return <section className="flex h-full min-h-0 flex-col bg-bg text-text">
-    <PageHeader title="复习" action={<Link className={ui.secondary} href="/opening/practice?import=1">
+    <PageHeader title="复习" action={<Link className={cleanSecondary} href="/opening/practice?import=1">
       {locale === "en" ? "My questions" : "我的讲义练习"}
     </Link>} />
-    <div className="min-h-0 flex-1 overflow-y-auto"><ContentGrid className="mx-auto max-w-[1040px] px-4 py-6 sm:px-6">
+    <div className="min-h-0 flex-1 overflow-y-auto"><ContentGrid className="mx-auto max-w-[1040px] px-4 pb-12 pt-2 sm:px-6">
       <OfflineLeaseBar onSynced={refreshAfterOfflineSync} />
-      {cardSessionId ? <div className="space-y-3">{reentryNotice ? <p role="status" className="rounded-ctl border border-line bg-surface px-3.5 py-2 text-xs text-text-2">{reentryNotice}</p> : null}<BudgetCardSession key={cardSessionId} initialActivityId={cardSessionId} cardsClient={cardsClient} refreshRevision={offlineSyncRevision} offlineSyncBatches={offlineSyncBatches} readOfflineSyncBatches={readOfflineSyncBatches} initialBaselineRevision={activeSessionBaselineRevision} initialExcludedCardIds={activeSessionInitialExcluded} onActivityExcluded={recordActivityExcluded} onActivityStarted={recordActivityStarted} /></div> : <>
-      <nav aria-label="复习分类" className="flex flex-wrap items-center gap-1 border-b border-line">
+      {cardSessionId ? <div className="space-y-3">{reentryNotice ? <p role="status" className="rounded-[10px] border border-line bg-surface px-3.5 py-2 text-xs text-text-2">{reentryNotice}</p> : null}<BudgetCardSession key={cardSessionId} initialActivityId={cardSessionId} cardsClient={cardsClient} refreshRevision={offlineSyncRevision} offlineSyncBatches={offlineSyncBatches} readOfflineSyncBatches={readOfflineSyncBatches} initialBaselineRevision={activeSessionBaselineRevision} initialExcludedCardIds={activeSessionInitialExcluded} onActivityExcluded={recordActivityExcluded} onActivityStarted={recordActivityStarted} /></div> : <>
+      <nav aria-label="复习分类" className="flex flex-wrap items-center gap-4 border-b border-line">
         {reviewTabs.filter(item => PRIMARY_REVIEW_TAB_IDS.has(item.id)).map(item => (
-          <Link key={item.id} className={`min-h-11 shrink-0 whitespace-nowrap border-b-2 px-3 py-3 text-sm transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${tab === item.id ? "border-accent font-medium text-text" : "border-transparent text-text-2 hover:text-text"}`} href={reviewTabHref(item.id, search)} onFocus={event => event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" })} onClick={event => navigate(event, item.id)} aria-current={tab === item.id ? "page" : undefined}>{item.label}</Link>
+          <Link key={item.id} className={`min-h-11 shrink-0 whitespace-nowrap border-b-2 px-1 py-2.5 text-sm transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-studio-pine ${tab === item.id ? "border-studio-pine font-semibold text-studio-pine" : "border-transparent text-text-2 hover:text-text"}`} href={reviewTabHref(item.id, search)} onFocus={event => event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" })} onClick={event => navigate(event, item.id)} aria-current={tab === item.id ? "page" : undefined}>{item.label}</Link>
         ))}
         <details
           open={moreTabsOpen}
           onToggle={event => setMoreTabsOpen(event.currentTarget.open)}
           className="group inline-flex flex-wrap items-center"
         >
-          <summary className="flex min-h-11 shrink-0 cursor-pointer list-none items-center gap-1 whitespace-nowrap border-b-2 border-transparent px-3 py-3 text-sm text-text-2 transition-colors duration-150 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent [&::-webkit-details-marker]:hidden">
+          <summary className="flex min-h-11 shrink-0 cursor-pointer list-none items-center gap-1 whitespace-nowrap border-b-2 border-transparent px-1 py-2.5 text-sm text-text-2 transition-colors duration-150 hover:text-studio-pine focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-studio-pine [&::-webkit-details-marker]:hidden">
             <span>更多分类</span>
             <ChevronDown size={14} aria-hidden="true" className="shrink-0 transition-transform duration-150 group-open:rotate-180" />
           </summary>
-          <div className="flex flex-wrap items-center gap-1">
+          <div className="ml-3 flex flex-wrap items-center gap-4">
             {reviewTabs.filter(item => !PRIMARY_REVIEW_TAB_IDS.has(item.id)).map(item => (
-              <Link key={item.id} className={`min-h-11 shrink-0 whitespace-nowrap border-b-2 px-3 py-3 text-sm transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent ${tab === item.id ? "border-accent font-medium text-text" : "border-transparent text-text-2 hover:text-text"}`} href={reviewTabHref(item.id, search)} onFocus={event => event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" })} onClick={event => navigate(event, item.id)} aria-current={tab === item.id ? "page" : undefined}>{item.label}</Link>
+              <Link key={item.id} className={`min-h-11 shrink-0 whitespace-nowrap border-b-2 px-1 py-2.5 text-sm transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-studio-pine ${tab === item.id ? "border-studio-pine font-semibold text-studio-pine" : "border-transparent text-text-2 hover:text-text"}`} href={reviewTabHref(item.id, search)} onFocus={event => event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" })} onClick={event => navigate(event, item.id)} aria-current={tab === item.id ? "page" : undefined}>{item.label}</Link>
             ))}
           </div>
         </details>
@@ -372,34 +375,34 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
         <section
           aria-label="今日复习节奏"
           data-testid="review-rhythm-bar"
-          className="rounded-card border border-line bg-surface px-4 py-3 shadow-card sm:px-5"
+          className="rounded-[14px] bg-studio-well/65 px-5 py-3.5"
         >
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-2">
             <span className="font-medium tabular-nums text-text">
               今日节奏：到期巩固 {dueDisplayCount} 项
               {stagingSummary ? ` · 新卡名额 ${dailyAllowance} 张` : ""}
             </span>
-            <span className="tabular-nums text-text-3">
+            <span className="tabular-nums text-text-2">
               {dueDisplayCount > 0 ? "先清到期，再按名额加入新卡" : "卡片巩固后可加入新卡"}
             </span>
           </div>
-          <div className="mt-2 flex h-1.5 w-full overflow-hidden rounded-full bg-surface-2" aria-hidden="true">
-            <div className={`h-full bg-ink transition-opacity duration-200 ${rhythmDueFlex}`} />
-            {dailyAllowance > 0 ? <div className="h-full flex-1 bg-accent/80" /> : null}
+          <div className="mt-2.5 flex h-1.5 w-full overflow-hidden rounded-full bg-surface" aria-hidden="true">
+            <div className={`h-full bg-studio-pine transition-opacity duration-200 ${rhythmDueFlex}`} />
+            {dailyAllowance > 0 ? <div className="h-full flex-1 bg-studio-pine/30" /> : null}
           </div>
           <div
             data-testid="mastery-ladder-strip"
-            className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-line/70 pt-2 text-[11px] text-text-2"
+            className="mt-2.5 flex flex-wrap items-center justify-between gap-2 pt-1 text-xs text-text-2"
           >
             <span className="inline-flex flex-wrap items-center gap-1.5">
-              <span className="rounded-pill bg-accent-soft px-2 py-0.5 font-medium text-accent tabular-nums">
+              <span className="rounded-[6px] bg-studio-pine-soft px-2 py-0.5 font-medium text-studio-pine tabular-nums">
                 复测 · 现在可做 {retestReadyCount} 道 · 稍后开放 {retestUpcomingCount} 道
               </span>
             </span>
             {handouts && !handouts.unavailable && cardCount === 0 && dueDisplayCount === 0 && groups && !groups.ready.length && !groups.unavailable.length && retestReadyCount === 0 ? (
-              <span className="font-medium text-verified">今天到期的复习已完成</span>
+              <span className="font-medium text-studio-pine">今天到期的复习已完成</span>
             ) : (
-              <span className="text-text-3">先自己试。有提示的作答会单独标明。</span>
+              <span className="text-text-2">先自己试。有提示的作答会单独标明。</span>
             )}
           </div>
         </section>
@@ -408,11 +411,11 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
         <section
           aria-labelledby="review-backlog-triage-heading"
           data-testid="review-backlog-triage"
-          className="space-y-3 rounded-card border border-warn/40 bg-warn-soft/50 p-4 sm:p-5"
+          className="space-y-3 rounded-[14px] border border-warn/35 bg-warn-soft/55 p-5"
         >
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="space-y-1">
-              <h2 id="review-backlog-triage-heading" className="text-sm font-semibold text-text">
+              <h2 id="review-backlog-triage-heading" className="font-serif text-base font-semibold text-text">
                 欢迎回来 · 选一个舒服的重启节奏
               </h2>
               <p className="text-xs leading-6 text-text-2">
@@ -423,7 +426,7 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
             </div>
             <button
               type="button"
-              className="rounded-ctl px-2 py-1 text-xs text-text-3 hover:bg-surface-2 hover:text-text"
+              className="rounded-[8px] px-2.5 py-1 text-xs text-text-2 hover:bg-surface hover:text-text"
               onClick={() => setReentryDismissed(true)}
             >
               收起
@@ -432,7 +435,7 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              className={ui.primary}
+              className={pinePrimary}
               disabled={reentryBusy}
               onClick={() => void applyReentryStrategy("gentle_7d")}
             >
@@ -440,7 +443,7 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
             </button>
             <button
               type="button"
-              className={ui.secondary}
+              className={cleanSecondary}
               disabled={reentryBusy}
               onClick={() => void applyReentryStrategy("sprint_3d")}
             >
@@ -463,27 +466,27 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
           ) : null}
         </section>
       ) : null}
-      {tab === "all" ? <section className="flex flex-wrap items-center justify-between gap-4 rounded-card border border-line bg-surface p-4 shadow-card sm:p-5" aria-labelledby="review-cards-heading"><div><h2 id="review-cards-heading" className="font-semibold tabular-nums text-text">记忆卡片{cardCount !== null ? ` · ${cardCount} 张待复习` : ""}</h2>{cardCount === 0 ? <p className="mt-1 text-meta text-text-2">今天没有到期卡片</p> : null}{!cardsVisited && sources?.cards.kind === "error" ? <p role="alert" className="mt-2 text-sm text-danger">卡片读取失败：{sources.cards.message}</p> : null}</div><div className="flex flex-wrap gap-2"><a className={ui.primary} href={reviewTabHref("session", search)} onClick={event => navigate(event, "session")}>开始连续复习</a><a className={ui.secondary} href={reviewTabHref("cards", search)} onClick={event => navigate(event, "cards")}>复习卡片</a></div></section> : null}
-      {(tab === "all" || tab === "cards") && stagingSummary ? <section className="flex flex-wrap items-center justify-between gap-4 rounded-card border border-line bg-surface p-4 shadow-card sm:p-5" aria-labelledby="review-staging-inbox-heading"><div className="min-w-0 flex-1 space-y-1"><h2 id="review-staging-inbox-heading" className="font-semibold tabular-nums text-text">暂存新卡箱 · {stagingSummary.stagingCount} 张待加入</h2><p className="text-meta tabular-nums text-text-2">{stagingSummary.blockedReason === "due_backlog_must_clear_first" ? `当前还有 ${stagingSummary.dueBacklogCount} 张到期卡片待复习。为避免复习积压，请先完成今日到期复习后再纳新卡片。` : stagingSummary.blockedReason === "daily_new_cap_reached" ? `今日已纳新 ${stagingSummary.admittedTodayCount} / ${stagingSummary.dailyNewCap} 张新卡片，已达今日上限，明天可继续纳新。` : stagingSummary.stagingCount > 0 ? `今日到期复习已完成，还可纳新 ${stagingSummary.remainingDailyAllowance} 张（每日上限 ${stagingSummary.dailyNewCap} 张）。` : `暂存新卡箱已清空（今日已纳新 ${stagingSummary.admittedTodayCount} / ${stagingSummary.dailyNewCap} 张，先完成到期复习再纳新）。`}</p>{admitNotice ? <p className="text-xs text-text-2" aria-live="polite">{admitNotice}</p> : null}</div><div className="flex flex-wrap gap-2"><button type="button" className={ui.secondary} disabled={admitBusy || !stagingSummary.canAdmitNewCards || stagingSummary.stagingCount === 0} onClick={() => void admitTodayCards()}>{admitBusy ? "正在纳新…" : "纳新今日卡片"}</button></div></section> : null}
+      {tab === "all" ? <section className="flex flex-wrap items-center justify-between gap-4 rounded-[17px] border border-line bg-surface px-6 py-5 sm:px-7 sm:py-6" aria-labelledby="review-cards-heading"><div><h2 id="review-cards-heading" className="font-serif text-[20px] font-semibold tabular-nums text-text">记忆卡片{cardCount !== null ? ` · ${cardCount} 张待复习` : ""}</h2>{cardCount === 0 ? <p className="mt-1 text-sm text-text-2">今天没有到期卡片</p> : null}{!cardsVisited && sources?.cards.kind === "error" ? <p role="alert" className="mt-2 text-sm text-danger">卡片读取失败：{sources.cards.message}</p> : null}</div><div className="flex flex-wrap gap-2.5"><a className={pinePrimary} href={reviewTabHref("session", search)} onClick={event => navigate(event, "session")}>开始连续复习</a><a className={cleanSecondary} href={reviewTabHref("cards", search)} onClick={event => navigate(event, "cards")}>复习卡片</a></div></section> : null}
+      {(tab === "all" || tab === "cards") && stagingSummary ? <section className="flex flex-wrap items-center justify-between gap-4 border-t border-line pt-5" aria-labelledby="review-staging-inbox-heading"><div className="min-w-0 flex-1 space-y-1"><h2 id="review-staging-inbox-heading" className="font-serif text-[18px] font-semibold tabular-nums text-text">暂存新卡箱 · {stagingSummary.stagingCount} 张待加入</h2><p className="text-sm tabular-nums text-text-2">{stagingSummary.blockedReason === "due_backlog_must_clear_first" ? `当前还有 ${stagingSummary.dueBacklogCount} 张到期卡片待复习。为避免复习积压，请先完成今日到期复习后再纳新卡片。` : stagingSummary.blockedReason === "daily_new_cap_reached" ? `今日已纳新 ${stagingSummary.admittedTodayCount} / ${stagingSummary.dailyNewCap} 张新卡片，已达今日上限，明天可继续纳新。` : stagingSummary.stagingCount > 0 ? `今日到期复习已完成，还可纳新 ${stagingSummary.remainingDailyAllowance} 张（每日上限 ${stagingSummary.dailyNewCap} 张）。` : `暂存新卡箱已清空（今日已纳新 ${stagingSummary.admittedTodayCount} / ${stagingSummary.dailyNewCap} 张，先完成到期复习再纳新）。`}</p>{admitNotice ? <p className="text-xs text-text-2" aria-live="polite">{admitNotice}</p> : null}</div><div className="flex flex-wrap gap-2"><button type="button" className={cleanSecondary} disabled={admitBusy || !stagingSummary.canAdmitNewCards || stagingSummary.stagingCount === 0} onClick={() => void admitTodayCards()}>{admitBusy ? "正在纳新…" : "纳新今日卡片"}</button></div></section> : null}
       {tab === "staging" ? (
         <section
           aria-labelledby="review-staging-tab-heading"
           data-testid="review-staging-panel"
-          className="space-y-4 rounded-card border border-line bg-surface p-5 shadow-card"
+          className="space-y-4 rounded-[17px] border border-line bg-surface p-6"
         >
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="space-y-1">
-              <h2 id="review-staging-tab-heading" className="text-base font-semibold tabular-nums text-text">
+              <h2 id="review-staging-tab-heading" className="font-serif text-[20px] font-semibold tabular-nums text-text">
                 待激活箱（冷暂存）{stagingSummary ? ` · ${stagingSummary.stagingCount} 张待激活` : ""}
               </h2>
               <p className="text-sm leading-6 text-text-2">
                 新生成的学习卡片会先停留在待激活箱，不直接涌入今日到期队列，帮你稳住每天的复习负荷。
               </p>
             </div>
-            <Link className={ui.quiet} href="/opening/library?tab=materials">前往资料库</Link>
+            <Link className="text-sm font-medium text-studio-pine hover:underline" href="/opening/library?tab=materials">前往资料库</Link>
           </div>
           {stagingSummary ? (
-            <div className="space-y-3 rounded-panel border border-line bg-surface-2/60 p-4">
+            <div className="space-y-3 rounded-[12px] bg-studio-well/65 p-4">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-text-2 tabular-nums">
                 <span>今日已激活：{stagingSummary.admittedTodayCount} / {stagingSummary.dailyNewCap} 张</span>
                 <span>剩余今日名额：{stagingSummary.remainingDailyAllowance} 张</span>
@@ -497,11 +500,11 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
                       ? `到期复习已清零，点击下方按钮即可按今日名额激活最多 ${stagingSummary.remainingDailyAllowance} 张新卡片。`
                       : "待激活箱目前为空。你在对话或资料中新建的闪卡会先汇总到这里。"}
               </p>
-              {admitNotice ? <p className="text-xs text-accent" role="status" aria-live="polite">{admitNotice}</p> : null}
+              {admitNotice ? <p className="text-xs text-studio-pine" role="status" aria-live="polite">{admitNotice}</p> : null}
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  className={ui.primary}
+                  className={pinePrimary}
                   disabled={admitBusy || !stagingSummary.canAdmitNewCards || stagingSummary.stagingCount === 0}
                   onClick={() => void admitTodayCards()}
                 >
@@ -509,7 +512,7 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
                 </button>
                 {stagingSummary.blockedReason === "due_backlog_must_clear_first" ? (
                   <a
-                    className={ui.secondary}
+                    className={cleanSecondary}
                     href={reviewTabHref("session", search)}
                     onClick={event => navigate(event, "session")}
                   >
@@ -523,7 +526,7 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
           )}
         </section>
       ) : null}
-      {tab === "all" ? <div className="space-y-3"><button className={ui.quiet} type="button" onClick={() => setBudgetOpen(value => !value)} aria-expanded={budgetOpen}>按本次时长复习卡片</button>{budgetOpen ? <BudgetCardSession cardsClient={cardsClient} refreshRevision={offlineSyncRevision} offlineSyncBatches={offlineSyncBatches} readOfflineSyncBatches={readOfflineSyncBatches} onActivityExcluded={recordActivityExcluded} onActivityStarted={recordActivityStarted} /> : null}</div> : null}
+      {tab === "all" ? <div className="space-y-3"><button className="text-sm font-medium text-studio-pine hover:underline" type="button" onClick={() => setBudgetOpen(value => !value)} aria-expanded={budgetOpen}>按本次时长复习卡片</button>{budgetOpen ? <BudgetCardSession cardsClient={cardsClient} refreshRevision={offlineSyncRevision} offlineSyncBatches={offlineSyncBatches} readOfflineSyncBatches={readOfflineSyncBatches} onActivityExcluded={recordActivityExcluded} onActivityStarted={recordActivityStarted} /> : null}</div> : null}
       {tab === "session" ? <MixedReviewView key={mixedSyncRevision} cardsClient={cardsClient} taskClient={api} next={sessionNext(search)} onBusyChange={setMixedGradeBusy} /> : null}
       <div hidden={tab !== "cards"}>{cardsVisited ? <CardReviewView key={cardsSyncRevision} embedded client={cardsClient} onRemainingChange={setRemainingCards} onBusyChange={setCardsGradeBusy} /> : null}</div>
       {tab === "weak" ? <WeakPoints /> : null}
@@ -532,15 +535,15 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
           backLabel={locale === "en" ? "Back to handout retests" : "返回讲义复测"} />
       </div>}
       {(showHandouts || tab === "reinforcement") && !(showHandouts && hasHandouts && groups && !ready.length && !upcoming.length && !unavailable.length) ? <section className="space-y-4" aria-labelledby="review-tasks-heading">
-        <div className="flex flex-wrap items-center justify-between gap-3"><h2 id="review-tasks-heading" className="font-semibold text-text">{tab === "retests" ? "待复测" : tab === "reinforcement" ? "补强练习" : "复测与补强"}</h2><button type="button" className={ui.quiet} onClick={() => setRevision(value => value + 1)} disabled={!sources}>刷新队列</button></div>
+        <div className="flex flex-wrap items-center justify-between gap-3"><h2 id="review-tasks-heading" className="font-serif text-[20px] font-semibold text-text">{tab === "retests" ? "待复测" : tab === "reinforcement" ? "补强练习" : "复测与补强"}</h2><button type="button" className="text-xs font-medium text-studio-pine hover:underline disabled:opacity-45" onClick={() => setRevision(value => value + 1)} disabled={!sources}>刷新队列</button></div>
         {!sources ? <LoadingRows label="正在读取复习任务…" /> : sources.tasks.kind === "error" ? <LoadError message={`复习任务读取失败：${sources.tasks.message}`} onRetry={() => setRevision(value => value + 1)} /> : <>
-          {ready.length ? <ReviewTaskList items={ready} /> : showHandouts && hasHandouts ? null : tab === "all" ? <p className="text-meta text-text-2">{upcoming.length ? "复测与补强到时间后出现在这里。" : "暂时没有复测或补强。"}</p> : <EmptyState title="当前没有可开始的任务" description={upcoming.length ? "接下来的任务到时间后出现在这里。" : undefined} />}
+          {ready.length ? <ReviewTaskList items={ready} /> : showHandouts && hasHandouts ? null : tab === "all" ? <p className="text-sm text-text-2">{upcoming.length ? "复测与补强到时间后出现在这里。" : "暂时没有复测或补强。"}</p> : <EmptyState title="当前没有可开始的任务" description={upcoming.length ? "接下来的任务到时间后出现在这里。" : undefined} />}
           {upcoming.length ? <section className="space-y-3"><h3 className="text-sm font-semibold tabular-nums text-text">接下来 · {upcoming.length}</h3><ReviewTaskList items={upcoming} upcoming /></section> : null}
-          {unavailable.length ? <section className="space-y-3"><h3 className="text-sm font-semibold text-text">暂不可开始</h3><ReviewTaskList items={unavailable} /><Link className={ui.quiet} href="/opening/today">到今天查看任务</Link></section> : null}
+          {unavailable.length ? <section className="space-y-3"><h3 className="text-sm font-semibold text-text">暂不可开始</h3><ReviewTaskList items={unavailable} /><Link className="text-xs font-medium text-studio-pine hover:underline" href="/opening/today">到今天查看任务</Link></section> : null}
         </>}
       </section> : null}
       </>}
-      <p className="border-t border-line pt-3 text-xs text-text-2"><Link className="font-medium text-accent underline underline-offset-4" href="/opening/agent?panel=suggestions">查看学习建议</Link></p>
+      <p className="border-t border-line pt-4 text-xs text-text-2"><Link className="font-medium text-studio-pine underline underline-offset-4" href="/opening/agent?panel=suggestions">查看学习建议</Link></p>
     </ContentGrid></div>
   </section>;
 }

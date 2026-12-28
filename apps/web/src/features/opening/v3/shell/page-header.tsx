@@ -12,14 +12,14 @@ export function PageHeader({ title, fact, action, tools, sharedTitle = false, la
   return (
     <header
       aria-label={headerLabel}
-      className="sticky top-0 z-20 border-b border-line-hair bg-bg/88 backdrop-blur-md reduced-transparency:bg-bg reduced-transparency:backdrop-blur-none"
+      className="mx-auto w-full max-w-[1040px] px-4 pt-6 pb-3 sm:px-6 sm:pt-8 sm:pb-4"
     >
-      <div className="mx-auto flex min-h-13 w-full max-w-[1040px] items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
-        <div className="flex min-w-0 flex-col sm:flex-row sm:items-baseline sm:gap-3">
-          <h1 data-page-title={sharedTitle ? "shared" : "page"} className="truncate font-serif text-lg font-semibold tracking-tight text-text sm:text-xl">{title}</h1>
-          {fact ? <p className="truncate text-meta text-text-2">{fact}</p> : null}
+      <div className="flex flex-wrap items-end justify-between gap-4">
+        <div className="min-w-0 flex-1 space-y-1">
+          {fact ? <p className="truncate text-[13px] text-text-2">{fact}</p> : null}
+          <h1 data-page-title={sharedTitle ? "shared" : "page"} className="truncate font-serif text-[26px] font-semibold leading-tight tracking-[0.02em] text-text sm:text-[32px]">{title}</h1>
         </div>
-        {action || tools ? <div className="flex shrink-0 items-center gap-1.5">{action}{tools}</div> : null}
+        {action || tools ? <div className="flex shrink-0 items-center gap-2">{action}{tools}</div> : null}
       </div>
     </header>
   );

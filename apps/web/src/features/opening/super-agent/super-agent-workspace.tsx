@@ -13,6 +13,7 @@ import type {
   SourceRecord,
 } from "@aistudy/contracts";
 import type { StartNewGuard } from "../assistant/assistant-view";
+import { AgentGreeting } from "../assistant/exploration-empty-state";
 import { OpeningApiError } from "../client/api";
 import { useOpeningLocale } from "../opening-copy";
 import { useLayoutPref } from "../v3/shell/use-layout-pref";
@@ -895,30 +896,33 @@ export function SuperAgentWorkspace({
         <SplitView panes={workshopPanes}>
           <div className="h-full min-h-0 overflow-y-auto [scrollbar-gutter:stable]">
             <div
-              className={`mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 sm:px-6 ${
-                hasActiveRun ? "justify-start gap-5 py-5 sm:py-6" : "justify-center gap-6 py-8 sm:py-12"
+              className={`@container mx-auto flex min-h-full w-full max-w-[820px] flex-col px-4 sm:px-8 ${
+                hasActiveRun ? "justify-start gap-6 py-4 sm:py-6" : "justify-center gap-5 py-6 sm:py-10"
               }`}
             >
-              {/* Quiet minimalist header (or focused active-run bar with single New Task action) */}
+              {/* Calm editorial greeting when no run is open; single quiet top bar when a run is active */}
               {hasActiveRun ? (
-                <header className="flex items-center justify-between gap-3 border-b border-line/70 pb-3">
-                  <div className="min-w-0">
-                    <p className="truncate text-meta font-medium text-text-2">{locale === "en" ? "Active task" : "当前任务"}</p>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={dispatching || steering}
-                      data-super-agent-new-task="true"
-                      onClick={handleResetRun}
-                      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-pill border border-line bg-surface px-3 text-cap font-medium text-text-2 hover:border-line-strong hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:pointer-events-none disabled:opacity-45"
-                    >
-                      <Plus size={13} aria-hidden="true" />
-                      <span>{newTaskLabel}</span>
-                    </button>
-                  </div>
+                <header className="flex items-center justify-between gap-3">
+                  <p className="truncate text-xs font-medium text-text-3">{locale === "en" ? "Active task" : "当前任务"}</p>
+                  <button
+                    type="button"
+                    disabled={dispatching || steering}
+                    data-super-agent-new-task="true"
+                    onClick={handleResetRun}
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[10px] border border-line bg-surface px-3 text-xs font-medium text-text-2 transition-colors hover:border-studio-pine/40 hover:bg-studio-pine-soft/45 hover:text-studio-pine focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-studio-pine disabled:pointer-events-none disabled:opacity-45"
+                  >
+                    <Plus size={13} aria-hidden="true" />
+                    <span>{newTaskLabel}</span>
+                  </button>
                 </header>
-              ) : null}
+              ) : (
+                <AgentGreeting
+                  locale={locale}
+                  subtitle={locale === "en"
+                    ? "Hand off multi-step study tasks: read handouts, draft a sprint plan, generate blind quizzes, or verify concepts."
+                    : "交给助手多步学习任务：拆讲义、排冲刺、出盲测题或深度梳理概念。"}
+                />
+              )}
 
               {/* Live Super-agent Task Stream (fixed slot above composer so visual and keyboard Tab order align without remounting StartComposer) */}
               {activeRun ? (

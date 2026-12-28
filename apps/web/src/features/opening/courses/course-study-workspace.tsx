@@ -23,6 +23,7 @@ import { TopBar, TopBarTools } from "../v3/shell/top-bar";
 import { ui as v3ui } from "../v3/ui/controls";
 import { SplitControls, SplitView, type SplitPanes } from "../v3/workspace/split-view";
 import { AssistantSession } from "../assistant/assistant-session";
+import { DepthScalePopover } from "../assistant/depth-scale-control";
 import { useLayoutPref } from "../v3/shell/use-layout-pref";
 import { StudyContextActive, useActiveStudy } from "../assistant/current-study-context";
 import { assistantEntry } from "../assistant/assistant-entry";
@@ -161,6 +162,7 @@ export function CourseStudyWorkspace({ courseId, activityId, after, taskId, rete
       leading={<Link className={v3ui.icon} href={courseHref} aria-label="返回课程"><ArrowLeft aria-hidden="true" size={18} /></Link>}
       title={<h1 className="truncate text-title font-semibold tracking-[-0.01em]">{course.title}</h1>}
       actions={<TopBarTools label="学习工具">
+        <DepthScalePopover />
         {!resume?.clientInit && teachingEnabled && spanLesson ? <Link className={`${v3ui.toolbarButton} max-sm:px-2`} href={conversationObjectHref(spanLesson.href, originalConversationId)}>
           <span className="sm:hidden">学习模式</span><span className="hidden sm:inline">自学 / 串讲 / 挑战</span>
         </Link> : null}
@@ -229,7 +231,7 @@ export function CourseStudyWorkspace({ courseId, activityId, after, taskId, rete
             : compileDisabled
               ? "当前未开启自动生成讲解，可以先做这些"
               : "尚未生成讲解，也可以先做这些";
-        return <details key="waiting" open className="group mx-5 mt-3 shrink-0 rounded-card border border-line bg-surface p-4 shadow-card" data-study-alternatives={alternativeState}><summary className="flex cursor-pointer list-none items-center justify-between gap-2 py-0.5 text-xs font-medium text-text-2 focus-visible:ring-2 focus-visible:ring-focus-ring [&::-webkit-details-marker]:hidden"><span>{summaryCopy}</span><ChevronDown size={14} aria-hidden="true" className="shrink-0 text-text-3 transition-transform duration-200 ease-out-strong group-open:rotate-180" /></summary><div className="mt-3 flex flex-wrap gap-2">{spanLesson ? <Link className={ui.primary} href={conversationObjectHref(spanLesson.href, originalConversationId)}>学现成的一节：{spanLesson.label}</Link> : <Link className={ui.primary} href={conversationObjectHref(`/opening/library?tab=materials&courseId=${encodeURIComponent(courseId)}`, originalConversationId)}>先读课程材料</Link>}<button type="button" className={ui.secondary} onClick={openPractice}>独立练习</button><Link className={ui.quiet} href={conversationObjectHref(`/opening/agent?courseId=${encodeURIComponent(courseId)}`, originalConversationId)}>问 AI</Link></div></details>;
+        return <details key="waiting" open className="group mx-5 mt-3 shrink-0 rounded-[14px] bg-studio-pine-soft/55 p-4" data-study-alternatives={alternativeState}><summary className="flex cursor-pointer list-none items-center justify-between gap-2 py-0.5 text-xs font-medium text-studio-pine focus-visible:ring-2 focus-visible:ring-focus-ring [&::-webkit-details-marker]:hidden"><span>{summaryCopy}</span><ChevronDown size={14} aria-hidden="true" className="shrink-0 text-studio-pine transition-transform duration-200 ease-out-strong group-open:rotate-180" /></summary><div className="mt-3 flex flex-wrap gap-2">{spanLesson ? <Link className="inline-flex min-h-9 items-center rounded-[10px] bg-studio-pine px-3.5 text-xs font-medium text-studio-on-pine hover:opacity-90" href={conversationObjectHref(spanLesson.href, originalConversationId)}>学现成的一节：{spanLesson.label}</Link> : <Link className="inline-flex min-h-9 items-center rounded-[10px] bg-studio-pine px-3.5 text-xs font-medium text-studio-on-pine hover:opacity-90" href={conversationObjectHref(`/opening/library?tab=materials&courseId=${encodeURIComponent(courseId)}`, originalConversationId)}>先读课程材料</Link>}<button type="button" className={ui.secondary} onClick={openPractice}>独立练习</button><Link className={ui.quiet} href={conversationObjectHref(`/opening/agent?courseId=${encodeURIComponent(courseId)}`, originalConversationId)}>问 AI</Link></div></details>;
       })() : null}
     </div></div></SplitView></div>
   </section>;
