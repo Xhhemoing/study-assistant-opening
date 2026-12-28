@@ -116,48 +116,58 @@ export function BookCourseCard({
   }
 
   return (
-    <li data-book-course-card={course.id} data-card-layout="grid" className="flex flex-col">
-      <Link
-        href={href}
-        vtSource="object-title"
-        direction="forward"
-        className="group block min-w-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-studio-pine focus-visible:ring-offset-4 rounded-[14px]"
-      >
-        <span
-          className={`relative block aspect-[1.28/1] overflow-hidden rounded-l-[6px] rounded-r-[14px] shadow-card transition-transform duration-200 ease-out-strong can-hover:group-hover:-translate-y-1 motion-reduce:transition-none ${coverToneClass(hue)}`}
-        >
-          <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-2 w-1 border-x border-current opacity-20" />
-          <strong
-            data-vt-title
-            className="relative z-10 block max-w-[78%] px-6 pt-5 font-serif text-[21px] font-semibold leading-snug tracking-[0.04em] line-clamp-2"
+    <li data-book-course-card={course.id} data-card-layout="grid" className="book-card flex flex-col">
+      <span aria-hidden="true" className="book-shadow-rest" />
+      <span aria-hidden="true" className="book-shadow-open" />
+      <div className="book-stage flex flex-1 flex-col">
+        <span aria-hidden="true" className="book-backboard" />
+        <span aria-hidden="true" className="book-leaf" data-leaf="3" />
+        <span aria-hidden="true" className="book-leaf" data-leaf="2" />
+        <span aria-hidden="true" className="book-leaf" data-leaf="1" />
+        <article className="book-cover flex flex-1 flex-col justify-between overflow-hidden rounded-l-[6px] rounded-r-[14px] bg-surface">
+          <Link
+            href={href}
+            vtSource="object-title"
+            direction="forward"
+            className="group flex min-w-0 flex-1 flex-col focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-studio-pine"
           >
-            {course.title}
-          </strong>
-          <span aria-hidden="true" className="absolute right-4 top-4 font-serif text-sm italic opacity-75">
-            {initial}
-          </span>
-          <CoverArt hue={hue} />
-        </span>
-        <span className="mt-3 block space-y-1">
-          <span className="block line-clamp-2 text-[14px] font-medium leading-6 text-text group-hover:text-studio-pine">
-            {description}
-          </span>
-          <span className="flex flex-wrap items-center gap-2 text-xs tabular-nums text-text-2">
-            <span>{updatedLabel}</span>
-            {course.archivedAt ? <span>· {archivedLabel}</span> : null}
-            {progressLabel ? (
-              <span data-course-progress="true" className="rounded-[6px] bg-studio-pine-soft px-2 py-0.5 text-xs font-medium text-studio-pine">
-                {progressLabel}
+            <span
+              className={`relative block aspect-[1.28/1] w-full overflow-hidden ${coverToneClass(hue)}`}
+            >
+              <span aria-hidden="true" className="pointer-events-none absolute inset-y-0 left-2 w-1 border-x border-current opacity-20" />
+              <strong
+                data-vt-title
+                className="relative z-10 block max-w-[78%] px-6 pt-5 font-serif text-[21px] font-semibold leading-snug tracking-[0.04em] line-clamp-2"
+              >
+                {course.title}
+              </strong>
+              <span aria-hidden="true" className="absolute right-4 top-4 font-serif text-sm italic opacity-75">
+                {initial}
               </span>
-            ) : null}
-          </span>
-        </span>
-      </Link>
-      {sprintHref && sprintLabel ? (
-        <div className="mt-2.5 flex items-center justify-between gap-2">
-          <Link href={sprintHref} className={sprintLinkClass}>{sprintLabel}</Link>
-        </div>
-      ) : null}
+              <CoverArt hue={hue} />
+            </span>
+            <span className="flex flex-1 flex-col justify-between gap-2 px-4 py-3.5">
+              <span className="block line-clamp-2 text-[14px] font-medium leading-6 text-text group-hover:text-studio-pine">
+                {description}
+              </span>
+              <span className="flex flex-wrap items-center gap-2 text-xs tabular-nums text-text-2">
+                <span>{updatedLabel}</span>
+                {course.archivedAt ? <span>· {archivedLabel}</span> : null}
+                {progressLabel ? (
+                  <span data-course-progress="true" className="rounded-[6px] bg-studio-pine-soft px-2 py-0.5 text-xs font-medium text-studio-pine">
+                    {progressLabel}
+                  </span>
+                ) : null}
+              </span>
+            </span>
+          </Link>
+          {sprintHref && sprintLabel ? (
+            <div className="flex items-center justify-end border-t border-line bg-surface px-4 py-2.5">
+              <Link href={sprintHref} className={sprintLinkClass}>{sprintLabel}</Link>
+            </div>
+          ) : null}
+        </article>
+      </div>
     </li>
   );
 }

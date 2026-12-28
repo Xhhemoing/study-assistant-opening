@@ -17,9 +17,6 @@ export function TodayPracticeEntry() {
       className="group-data-[focus=true]/workspace:hidden">
       <div className="mb-3 flex items-center justify-between gap-2">
         <h2 className="font-serif text-[20px] font-semibold text-text">{en ? "Quick practice" : "快捷入口"}</h2>
-        <TransitionLink href="/opening/library" className="text-[13px] font-medium text-studio-pine hover:underline">
-          {en ? "Library" : "资料库"}
-        </TransitionLink>
       </div>
       <div className="divide-y divide-line border-t border-line">
         {actions.map(([id, href, label, hint, Icon]) => (
