@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowUpRight, BookOpenCheck, Layers, MessageSquareText, Upload } from "lucide-react";
+import { ArrowUpRight, BookOpenCheck, Layers, MessageSquareText, Sparkles, Upload } from "lucide-react";
 import { useOpeningLocale, type OpeningLocale } from "../opening-copy";
 
 // A ruled surface, as in the study desk sketch. Static paths keep typing cheap.
@@ -74,10 +74,15 @@ const EMPTY_STATE_COPY: Record<
 
 export function AgentGreeting({ locale, heading, subtitle }: { locale?: OpeningLocale; heading?: string; subtitle?: string }) {
   const context = useOpeningLocale();
-  const text = EMPTY_STATE_COPY[locale ?? context.locale];
-  return <div className="flex min-h-20 items-center justify-between gap-3">
-    <div>
-      <h2 className="text-balance font-serif text-2xl font-semibold leading-tight @2xl:text-[2rem]">{heading ?? text.heading}</h2>
+  const activeLocale = locale ?? context.locale;
+  const text = EMPTY_STATE_COPY[activeLocale];
+  return <div className="relative flex min-h-24 items-center justify-between gap-4 py-2">
+    <div className="min-w-0">
+      <div className="mb-2 inline-flex items-center gap-1.5 text-xs font-medium text-studio-pine">
+        <Sparkles size={14} aria-hidden="true" />
+        <span>{activeLocale === "en" ? "Study Assistant" : "学习助手"}</span>
+      </div>
+      <h2 className="text-balance font-serif text-[28px] font-semibold leading-tight tracking-[0.015em] text-text @2xl:text-[36px]">{heading ?? text.heading}</h2>
       <p className="mt-2 hidden text-sm leading-6 text-text-2 @lg:block">{subtitle ?? text.subtitle}</p>
     </div>
     {illustration}
@@ -146,22 +151,25 @@ export function ExplorationEmptyState({
   return (
     <div className="w-full text-text">
       {showGreeting ? <AgentGreeting locale={activeLocale} /> : null}
-      <div className="mt-2 grid grid-cols-2 gap-x-4 border-t border-line @2xl:grid-cols-4">
+      <div className="mt-3 flex flex-wrap items-center gap-2">
         {prompts.map(([label, prompt]) => (
           <button key={label} type="button" disabled={disabled} onClick={() => onPrompt?.(prompt)}
-            className="group flex min-h-11 w-full items-center justify-between gap-1 border-b border-line text-left text-sm text-text-2 hover:text-studio-pine focus-visible:outline-2 focus-visible:outline-focus-ring disabled:opacity-50">
-            {label}<ArrowUpRight size={15} aria-hidden className="text-text-3 group-hover:text-studio-pine" />
+            className="group inline-flex min-h-9 items-center gap-1.5 rounded-[18px] border border-line bg-surface px-3.5 py-1 text-left text-xs font-medium text-text transition-colors hover:border-studio-pine/40 hover:bg-studio-pine-soft/45 hover:text-studio-pine focus-visible:outline-2 focus-visible:outline-focus-ring disabled:opacity-50">
+            <span>{label}</span>
+            <ArrowUpRight size={13} aria-hidden className="text-text-3 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-studio-pine" />
           </button>
         ))}
       </div>
-      <details className="text-sm text-text-2">
-        <summary className="min-h-11 cursor-pointer py-3 text-xs">{activeLocale === "zh" ? "更多学习方式" : "More ways to study"}</summary>
-        {starters.map(({ id, title, icon: Icon, onClick }) => (
-          <button key={id} type="button" disabled={disabled} onClick={onClick}
-            className="flex min-h-11 w-full items-center gap-2 text-left hover:text-text disabled:opacity-50">
-            <Icon size={15} aria-hidden />{title}
-          </button>
-        ))}
+      <details className="mt-3 text-sm text-text-2">
+        <summary className="inline-flex min-h-9 cursor-pointer items-center py-1 text-xs font-medium text-text-3 hover:text-studio-pine">{activeLocale === "zh" ? "更多学习方式" : "More ways to study"}</summary>
+        <div className="mt-1 grid gap-1 sm:grid-cols-2">
+          {starters.map(({ id, title, icon: Icon, onClick }) => (
+            <button key={id} type="button" disabled={disabled} onClick={onClick}
+              className="flex min-h-10 w-full items-center gap-2.5 rounded-[10px] px-2.5 text-left text-xs text-text-2 transition-colors hover:bg-studio-well hover:text-studio-pine disabled:opacity-50">
+              <Icon size={15} aria-hidden className="shrink-0 text-studio-pine" /><span>{title}</span>
+            </button>
+          ))}
+        </div>
       </details>
     </div>
   );

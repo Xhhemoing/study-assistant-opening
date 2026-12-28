@@ -164,7 +164,7 @@ export function UnifiedStudioShell({
       <header
         aria-label={embedded ? "演武台工具栏" : "学习导航"}
         data-testid="celestial-zoom-bar"
-        className="v19-bar-top sticky top-0 z-20"
+        className={embedded ? "border-b border-line bg-bg/95" : "v19-bar-top sticky top-0 z-20"}
       >
         <div className="mx-auto flex h-[44px] max-w-[1260px] items-center justify-between gap-1 px-2 sm:gap-2 sm:px-6">
           {/* Left: Course Switcher (hidden on mobile during CLOSED_BOOK to prevent 5-item collision) + Focal Title */}

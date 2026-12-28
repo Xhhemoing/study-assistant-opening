@@ -301,9 +301,9 @@ function OpeningStudioShellInner({
                     <header
                       data-shell-navigation="desktop"
                       aria-label={locale === "en" ? "Study space navigation" : "学习空间导航"}
-                      className="v19-bar-top z-30 shrink-0"
+                      className="z-30 shrink-0 border-b border-line bg-surface"
                     >
-                      <div className="mx-auto flex min-h-12 max-w-[1280px] items-center justify-between gap-2 px-3 sm:px-6 md:grid md:min-h-14 md:grid-cols-[auto_minmax(0,1fr)_auto] lg:grid-cols-[1fr_auto_1fr]">
+                      <div className="mx-auto flex min-h-14 max-w-[1360px] items-center justify-between gap-2 px-4 sm:px-6 lg:px-10 md:grid md:min-h-[62px] md:grid-cols-[auto_minmax(0,1fr)_auto] lg:grid-cols-[1fr_auto_1fr]">
                         <div className="flex min-w-0 items-center gap-2 md:contents">
                           {immersiveReturn ? (
                             <TransitionLink
@@ -318,10 +318,10 @@ function OpeningStudioShellInner({
                             <div className="flex min-w-0 items-center gap-2 md:hidden">
                               <TransitionLink
                                 href="/opening/today"
-                                className="inline-flex min-h-11 items-center gap-1.5 rounded-pill px-1.5 text-cap font-semibold text-text"
+                                className="inline-flex min-h-11 items-center gap-1.5 rounded-pill px-1.5 text-cap font-semibold text-studio-pine"
                               >
                                 <BookOpen size={21} className="shrink-0 text-studio-pine" aria-hidden />
-                                <span className="font-serif text-lg">{locale === "en" ? "AIstudy" : "学页"}</span>
+                                <span className="font-serif text-lg tracking-wide">{locale === "en" ? "AIstudy" : "学页"}</span>
                               </TransitionLink>
                               {activeNavItem ? (
                                 <span className="truncate text-cap text-text-2">· {activeNavItem.label}</span>
@@ -329,12 +329,12 @@ function OpeningStudioShellInner({
                             </div>
                           )}
 
-                          <div className="hidden items-center gap-1 md:flex">
+                          <div className="hidden items-center gap-1.5 md:flex">
                             <TransitionLink
                               href="/opening/today"
-                              className="inline-flex min-h-11 items-center gap-2 font-serif text-xl font-semibold text-text hover:opacity-90"
+                              className="inline-flex min-h-11 items-center gap-2 font-serif text-[21px] font-bold tracking-[0.04em] text-studio-pine transition-opacity hover:opacity-85"
                             >
-                              <BookOpen size={23} className="text-studio-pine" aria-hidden />
+                              <BookOpen size={24} className="text-studio-pine" aria-hidden />
                               <span>{locale === "en" ? "AIstudy" : "学页"}</span>
                             </TransitionLink>
                             <button
@@ -342,7 +342,7 @@ function OpeningStudioShellInner({
                               aria-label={locale === "en" ? compact ? "Expand navigation" : "Collapse navigation" : compact ? "展开导航" : "收起导航"}
                               aria-expanded={!compact}
                               onClick={() => setLayout({ nav: compact ? "expanded" : "compact" })}
-                              className="inline-flex size-11 items-center justify-center rounded-pill text-text-2 hover:bg-studio-well hover:text-text"
+                              className="inline-flex size-9 items-center justify-center rounded-ctl text-text-3 transition-colors hover:bg-studio-well hover:text-studio-pine"
                             >
                               {compact ? <ChevronsLeftRight size={14} aria-hidden /> : <ChevronsRightLeft size={14} aria-hidden />}
                             </button>
@@ -350,14 +350,14 @@ function OpeningStudioShellInner({
                           <StudioNavigation {...navProps} label={copy.nav.desktopLabel} compact={compact} />
                         </div>
 
-                        <div className="flex shrink-0 items-center justify-self-end gap-1 sm:gap-1.5">
+                        <div className="flex shrink-0 items-center justify-self-end gap-1">
                           <button
                             type="button"
                             aria-label={locale === "en" ? "Open global search" : "打开全局搜索"}
                             onClick={() => setPaletteOpen(true)}
-                            className="inline-flex size-11 items-center justify-center rounded-pill text-text-2 transition-colors hover:bg-studio-well hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring md:size-9"
+                            className="inline-flex size-10 items-center justify-center rounded-ctl text-text-2 transition-colors hover:bg-studio-well hover:text-studio-pine focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring md:size-9"
                           >
-                            <Search size={15} aria-hidden="true" />
+                            <Search size={16} aria-hidden="true" />
                           </button>
                           {feedbackButton}
                           <ThemeToggleButton locale={locale} />
@@ -368,7 +368,7 @@ function OpeningStudioShellInner({
                             aria-haspopup="dialog"
                             aria-expanded={accountOpen}
                             onClick={openAccountMenu}
-                            className="inline-flex min-h-11 items-center gap-1.5 rounded-pill px-2.5 text-cap font-medium text-text-2 transition-colors hover:bg-studio-well hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring md:min-h-8"
+                            className="inline-flex min-h-10 items-center gap-1.5 rounded-pill px-2.5 text-cap font-medium text-text-2 transition-colors hover:bg-studio-well hover:text-studio-pine focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring md:min-h-9"
                           >
                             {userLabel ? <span className="hidden max-w-24 truncate xl:inline">{userLabel}</span> : null}
                             <MoreHorizontal size={16} aria-hidden="true" />
@@ -404,7 +404,7 @@ function OpeningStudioShellInner({
                     <div
                       data-testid="active-context-bar"
                       aria-label={locale === "en" ? "Active linked study context" : "当前关联学习上下文"}
-                      className="v19-bar-top shrink-0 border-t border-line-hair"
+                      className="shrink-0 border-b border-line-hair bg-bg"
                     >
                       <div className="mx-auto flex min-h-9 max-w-[1040px] items-center justify-between gap-2 px-4 py-1 sm:px-6">
                         <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-cap text-text-2">
@@ -472,7 +472,7 @@ function OpeningStudioShellInner({
                     <div
                       data-shell-navigation="mobile"
                       data-testid="studio-mobile-tab-bar"
-                      className="v19-bar-top shrink-0 border-t border-line-hair px-2 pb-[calc(4px+env(safe-area-inset-bottom))] pt-1 md:hidden"
+                      className="shrink-0 border-t border-line bg-surface px-2 pb-[calc(4px+env(safe-area-inset-bottom))] pt-1 md:hidden"
                     >
                       <StudioNavigation {...navProps} label={copy.nav.mobileLabel} mobile />
                     </div>

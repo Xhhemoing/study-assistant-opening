@@ -192,7 +192,7 @@ export function StartComposer({
         onSubmit={event => {
           void submit(event);
         }}
-        className="rounded-sheet border border-line-strong/85 bg-surface p-3.5 pb-2.5 shadow-float transition-[border-color,box-shadow] duration-(--duration-state) [view-transition-name:composer] focus-within:border-accent/70 focus-within:shadow-[0_0_0_4px_var(--color-accent-soft)]"
+        className="rounded-[21px] border border-line bg-surface p-4 pb-3 shadow-float transition-[border-color,box-shadow] duration-(--duration-state) [view-transition-name:composer] focus-within:border-studio-pine focus-within:ring-2 focus-within:ring-studio-pine-soft"
       >
         {context.length > 0 ? (
           <ul aria-label="已选学习上下文" className="mb-2 flex flex-wrap items-center gap-1.5 px-1">
@@ -323,7 +323,7 @@ export function StartComposer({
               <button
                 type="submit"
                 disabled={!canSend}
-                className="keycap-ink inline-flex h-9 items-center gap-1.5 rounded-pill bg-ink px-3.5 text-meta font-medium text-on-ink transition-[opacity,transform] duration-(--duration-state) ease-spring focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent enabled:active:scale-95 disabled:pointer-events-none disabled:opacity-45"
+                className="inline-flex h-9 items-center gap-1.5 rounded-pill bg-studio-pine px-4 text-meta font-medium text-studio-on-pine transition-[opacity,transform] duration-(--duration-state) ease-spring hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-studio-pine enabled:active:scale-95 disabled:pointer-events-none disabled:bg-surface-2 disabled:text-text-3"
               >
                 <span>{effectiveBusy ? "派发中…" : submitLabel}</span>
                 <ArrowUp size={15} aria-hidden="true" />
@@ -333,7 +333,7 @@ export function StartComposer({
                 type="submit"
                 aria-label="发送"
                 disabled={!canSend}
-                className="keycap-ink grid size-9 place-items-center rounded-pill bg-ink text-on-ink transition-[opacity,transform] duration-(--duration-state) ease-spring focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent enabled:active:scale-95 disabled:pointer-events-none disabled:opacity-45"
+                className="grid size-9 place-items-center rounded-pill bg-studio-pine text-studio-on-pine transition-[opacity,transform] duration-(--duration-state) ease-spring hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-studio-pine enabled:active:scale-95 disabled:pointer-events-none disabled:bg-surface-2 disabled:text-text-3"
               >
                 <ArrowUp size={17} aria-hidden="true" />
               </button>

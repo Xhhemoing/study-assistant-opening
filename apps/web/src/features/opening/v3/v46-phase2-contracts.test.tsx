@@ -4,7 +4,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AnswerSealBlock } from "./ui/answer-seal";
 import { HandwritingBlindCard } from "./ui/handwriting-blind-card";
-import { evaluateIeltsDraftOverlap } from "./ui/ielts-draft-guard";
 import { TeachBackCard } from "./ui/teachback-card";
 import { WoopMicroCard, isWoopInCooldown } from "./ui/woop-micro-card";
 import { ThinkingProcessPanel } from "../assistant/thinking-process-panel";
@@ -116,23 +115,6 @@ describe("v4.6 Phase 2 UX contracts", () => {
       submitBtn.click();
     });
     expect(confirmed).toHaveBeenCalledWith(expect.arrayContaining([expect.objectContaining({ id: "t2", text: "1/x" })]));
-  });
-
-  it("flags >45% 5-gram overlap against session AI reference while leaving independent drafts unflagged", () => {
-    const aiReference =
-      "Governments should invest heavily in public transportation networks to reduce urban congestion and lower greenhouse gas emissions over the long term.";
-    const copiedDraft =
-      "Governments should invest heavily in public transportation networks to reduce urban congestion and lower greenhouse gas emissions in major cities.";
-    const ownWordDraft =
-      "While private vehicles offer convenience for suburban families, expanding subway lines remains a more sustainable approach to solving daily commuting delays.";
-
-    const flagged = evaluateIeltsDraftOverlap(copiedDraft, [aiReference]);
-    expect(flagged.flaggedAsAiReferenceCopy).toBe(true);
-    expect(flagged.overlapRatio).toBeGreaterThan(0.45);
-
-    const clean = evaluateIeltsDraftOverlap(ownWordDraft, [aiReference]);
-    expect(clean.flaggedAsAiReferenceCopy).toBe(false);
-    expect(clean.overlapRatio).toBe(0);
   });
 
   it("preserves learner draft on hint downgrade in TeachBackCard and enforces 14-day cooldown in WoopMicroCard", async () => {

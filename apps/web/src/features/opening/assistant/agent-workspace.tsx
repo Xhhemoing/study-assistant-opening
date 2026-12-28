@@ -104,6 +104,7 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
   const [listError, setListError] = useState("");
   const [query, setQuery] = useState("");
   const [railOpen, setRailOpen] = useState(false);
+  const [desktopLg, setDesktopLg] = useState(false);
   const [mobileRailOpen, setMobileRailOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [narrowPanelViewport, setNarrowPanelViewport] = useState(false);
@@ -120,12 +121,23 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
     const xlMedia = window.matchMedia("(min-width: 1280px)");
     const wideMedia = window.matchMedia("(min-width: 1440px)");
     const lgMedia = window.matchMedia("(min-width: 1024px)");
-    const syncXl = () => setNarrowPanelViewport(!xlMedia.matches);
-    const syncWide = () => { setCompactViewport(!wideMedia.matches); if (!wideMedia.matches) setRailOpen(false); };
-    const syncLg = () => { if (lgMedia.matches) setMobileRailOpen(false); };
+    const syncXl = () => {
+      setNarrowPanelViewport(!xlMedia.matches);
+    };
+    const syncWide = () => {
+      setCompactViewport(!wideMedia.matches);
+      if (!wideMedia.matches) setRailOpen(false);
+    };
+    const syncLg = () => {
+      setDesktopLg(lgMedia.matches);
+      if (lgMedia.matches) setMobileRailOpen(false);
+    };
     syncXl();
     syncWide();
     syncLg();
+    if (xlMedia.matches && !suggestionsOpen) {
+      setRailOpen(true);
+    }
     xlMedia.addEventListener?.("change", syncXl);
     wideMedia.addEventListener?.("change", syncWide);
     lgMedia.addEventListener?.("change", syncLg);
@@ -560,22 +572,25 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
 
   const renderConversationNav = () => (
     <>
-      <label className="relative mx-3 mb-2 block">
+      <div className="mb-2 flex items-center justify-between px-2 pt-1">
+        <span className="text-xs font-medium text-text-3">最近对话</span>
+      </div>
+      <label className="relative mx-1 mb-2 block">
         <Search size={13} aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-text-3" />
         <input aria-label="搜索会话" placeholder="搜索会话" value={query} onChange={event => setQuery(event.target.value)}
-          className="h-(--control-h-sm) w-full rounded-pill bg-text/5 pl-8 pr-3 text-meta text-text outline-none placeholder:text-text-3 focus-visible:ring-2 focus-visible:ring-accent" />
+          className="h-9 w-full rounded-[10px] border border-line/80 bg-surface pl-8 pr-3 text-meta text-text outline-none placeholder:text-text-3 focus-visible:border-studio-pine focus-visible:ring-2 focus-visible:ring-studio-pine-soft" />
       </label>
-      <nav aria-label="最近会话" className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-        {rows === null ? <p className="px-2 py-1 text-meta text-text-3">正在读取…</p>
-          : listError && !rows.length ? <p role="status" className="px-2 py-1 text-meta text-warn">{listError}<button type="button" className="ml-1 underline" onClick={() => void refresh()}>重试</button></p>
-            : !visible.length ? <p className="px-2 py-1 text-meta text-text-3">{query.trim() ? "没有匹配的会话" : "还没有会话"}</p>
+      <nav aria-label="最近会话" className="min-h-0 flex-1 overflow-y-auto px-0.5 pb-3">
+        {rows === null ? <p className="px-2.5 py-1.5 text-meta text-text-3">正在读取…</p>
+          : listError && !rows.length ? <p role="status" className="px-2.5 py-1.5 text-meta text-warn">{listError}<button type="button" className="ml-1 underline" onClick={() => void refresh()}>重试</button></p>
+            : !visible.length ? <p className="px-2.5 py-1.5 text-meta text-text-3">{query.trim() ? "没有匹配的会话" : "还没有会话"}</p>
               : <ul className="space-y-0.5 stagger">{visible.map(row => (
                 <li key={row.id}>
                   <button type="button" aria-current={(mode === "super" ? row.agentRun?.id === activeRunId : row.id === current) ? "true" : undefined}
                     disabled={startNewBlocked} onClick={() => requestSelectConversation(row.id)}
-                    className="group relative block w-full rounded-ctl px-3 py-2 text-left transition-colors duration-(--duration-micro) hover:bg-text/5 disabled:cursor-not-allowed disabled:opacity-50 aria-[current=true]:bg-surface aria-[current=true]:shadow-card">
-                    <span className="block truncate text-ui text-text">{row.title}</span>
-                    {row.agentRun || row.lastTurnPreview ? <span className="block truncate text-meta text-text-3">
+                    className="group relative block w-full rounded-[9px] px-3 py-2 text-left transition-colors duration-(--duration-micro) hover:bg-studio-well disabled:cursor-not-allowed disabled:opacity-50 aria-[current=true]:bg-studio-pine-soft aria-[current=true]:text-studio-pine">
+                    <span className="block truncate text-[13px] font-medium text-text group-aria-[current=true]:text-studio-pine">{row.title}</span>
+                    {row.agentRun || row.lastTurnPreview ? <span className="mt-0.5 block truncate text-cap text-text-3">
                       {row.agentRun ? RUN_STATUS_LABELS[row.agentRun.status] : row.lastTurnPreview}
                     </span> : null}
                   </button>
@@ -628,19 +643,45 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
   };
   const switchToSuperMode = () => switchMode("super");
 
+  const showRailPrimaryNew = railOpen && desktopLg;
+  const newChatLink = (solid: boolean) => (
+    <Link
+      href="/opening/agent?context=none"
+      data-agent-topbar-new="true"
+      aria-label="新对话"
+      className={
+        solid
+          ? "inline-flex min-h-10 flex-1 items-center gap-2 rounded-[11px] bg-studio-pine px-3.5 text-sm font-medium text-studio-on-pine transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-studio-pine aria-[disabled=true]:pointer-events-none aria-[disabled=true]:opacity-45"
+          : "inline-flex min-h-9 items-center gap-1.5 rounded-[10px] bg-studio-pine-soft px-3 text-xs font-semibold text-studio-pine transition-colors hover:bg-studio-pine hover:text-studio-on-pine focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-studio-pine aria-[disabled=true]:pointer-events-none aria-[disabled=true]:opacity-45"
+      }
+      aria-disabled={startNewBlocked}
+      onClick={event => {
+        if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        requestNewChat(true);
+      }}
+    >
+      <Plus size={15} aria-hidden="true" />
+      <span>新对话</span>
+    </Link>
+  );
+
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden" data-agent-workspace>
+    <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-bg" data-agent-workspace>
       <section aria-label="会话" data-open={railOpen}
-        className="hidden w-56 shrink-0 flex-col border-r border-line/70 bg-surface/45 overflow-hidden data-[open=false]:hidden lg:flex"
+        className="hidden w-[244px] xl:w-[254px] shrink-0 flex-col border-r border-line bg-surface-2/45 px-3 py-4 overflow-hidden data-[open=false]:hidden lg:flex"
         inert={!railOpen}>
-        <div className="flex h-(--topbar-h) shrink-0 items-center justify-between gap-2 px-3">
-          <span className="truncate text-cap font-medium text-text-3">历史会话</span>
-          <button type="button" className={ui.iconSm} aria-label="收起会话列表" onClick={() => setRailOpen(false)}><PanelLeftClose size={15} aria-hidden="true" /></button>
+        <div className="mb-3 flex shrink-0 items-center justify-between gap-1.5 px-1">
+          {showRailPrimaryNew ? newChatLink(true) : <span className="truncate text-cap font-medium text-text-3">历史会话</span>}
+          <button type="button" className="inline-flex size-9 shrink-0 items-center justify-center rounded-[9px] text-text-2 transition-colors hover:bg-studio-well hover:text-studio-pine" aria-label="收起会话列表" onClick={() => setRailOpen(false)}><PanelLeftClose size={16} aria-hidden="true" /></button>
         </div>
         {renderConversationNav()}
-        <div className="shrink-0 border-t border-line/60 p-2">
-          <button ref={desktopSuggestionsTriggerRef} type="button" className={`${ui.toolbarButton} w-full justify-start`} aria-haspopup={narrowPanelViewport ? "dialog" : undefined} aria-expanded={suggestionsOpen} aria-controls="agent-suggestions-panel" onClick={event => { rememberPanelTrigger(event.currentTarget); event.currentTarget.focus({ preventScroll: true }); setPanelState(!suggestionsOpen); }}>
-            <Inbox size={14} aria-hidden="true" />建议与记忆
+        <div className="mt-auto shrink-0 space-y-0.5 border-t border-line pt-3">
+          <button type="button" className="flex min-h-10 w-full items-center gap-2.5 rounded-[9px] px-3 text-left text-[13px] font-medium text-text-2 transition-colors hover:bg-studio-well hover:text-studio-pine" onClick={event => { rememberPanelTrigger(event.currentTarget); event.currentTarget.focus({ preventScroll: true }); openImportDrawer(); }}>
+            <Upload size={15} aria-hidden="true" className="text-text-3" /><span>导入外部资料</span>
+          </button>
+          <button ref={desktopSuggestionsTriggerRef} type="button" className={`flex min-h-10 w-full items-center gap-2.5 rounded-[9px] px-3 text-left text-[13px] font-medium transition-colors ${suggestionsOpen ? "bg-studio-pine-soft text-studio-pine" : "text-text-2 hover:bg-studio-well hover:text-studio-pine"}`} aria-haspopup={narrowPanelViewport ? "dialog" : undefined} aria-expanded={suggestionsOpen} aria-controls="agent-suggestions-panel" onClick={event => { rememberPanelTrigger(event.currentTarget); event.currentTarget.focus({ preventScroll: true }); setPanelState(!suggestionsOpen); }}>
+            <Inbox size={15} aria-hidden="true" className={suggestionsOpen ? "text-studio-pine" : "text-text-3"} /><span>建议与记忆</span>
           </button>
         </div>
       </section>
@@ -652,8 +693,8 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
         className="lg:hidden"
         contentClassName="flex min-h-0 flex-1 flex-col pt-2"
       >
-        <div className="mb-2 px-3">
-          <button type="button" className={`${ui.toolbarButton} w-full justify-start`} disabled={startNewBlocked} onClick={() => requestNewChat()}><Plus size={14} aria-hidden="true" />新对话</button>
+        <div className="mb-3 px-3">
+          <button type="button" className="inline-flex min-h-10 w-full items-center justify-start gap-2 rounded-[11px] bg-studio-pine px-3.5 text-sm font-medium text-studio-on-pine disabled:opacity-45" disabled={startNewBlocked} onClick={() => requestNewChat()}><Plus size={15} aria-hidden="true" />新对话</button>
         </div>
         {renderConversationNav()}
       </Drawer>
@@ -661,42 +702,29 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         <div
           data-agent-topbar="true"
-          className="flex min-h-12 shrink-0 flex-wrap items-center justify-between border-b border-line/70 bg-bg min-[340px]:px-1 sm:gap-2 sm:px-4 [&_button]:min-h-11 [&_a]:min-h-11 max-sm:[&_a]:min-w-11 max-sm:[&_a]:justify-center max-sm:[&_button]:min-w-11 max-sm:[&_button]:justify-center"
+          className="flex min-h-12 shrink-0 flex-wrap items-center justify-between gap-2 bg-bg px-3 pt-2 pb-1 sm:px-6"
         >
-          <div className="flex min-w-0 items-center sm:gap-2">
-            <button type="button" className={`${ui.iconSm} lg:hidden`} aria-label="打开会话列表" aria-haspopup="dialog" aria-expanded={mobileRailOpen} onClick={event => { event.currentTarget.focus({ preventScroll: true }); setMobileRailOpen(true); }}><PanelLeftOpen size={15} aria-hidden="true" /></button>
-            <button ref={expandRailTriggerRef} type="button" className={`${ui.iconSm} max-lg:hidden`} aria-label={railOpen ? "收起会话列表" : "展开会话列表"} aria-expanded={railOpen} onClick={() => { if (railOpen) setRailOpen(false); else { if (compactViewport && suggestionsOpen) setPanelState(false); setRailOpen(true); expandRailTriggerRef.current?.focus({ preventScroll: true }); } }}>
-              {railOpen ? <PanelLeftClose size={15} aria-hidden="true" /> : <PanelLeftOpen size={15} aria-hidden="true" />}
+          <div className="flex min-w-0 items-center gap-2">
+            <button type="button" className="inline-flex size-10 items-center justify-center rounded-[9px] text-text-2 transition-colors hover:bg-studio-well hover:text-studio-pine lg:hidden" aria-label="打开会话列表" aria-haspopup="dialog" aria-expanded={mobileRailOpen} onClick={event => { event.currentTarget.focus({ preventScroll: true }); setMobileRailOpen(true); }}><PanelLeftOpen size={16} aria-hidden="true" /></button>
+            <button ref={expandRailTriggerRef} type="button" className={`inline-flex size-9 items-center justify-center rounded-[9px] text-text-2 transition-colors hover:bg-studio-well hover:text-studio-pine max-lg:hidden ${railOpen ? "opacity-55 hover:opacity-100" : ""}`} aria-label={railOpen ? "收起会话列表" : "展开会话列表"} aria-expanded={railOpen} onClick={() => { if (railOpen) setRailOpen(false); else { if (compactViewport && suggestionsOpen) setPanelState(false); setRailOpen(true); expandRailTriggerRef.current?.focus({ preventScroll: true }); } }}>
+              {railOpen ? <PanelLeftClose size={16} aria-hidden="true" /> : <PanelLeftOpen size={16} aria-hidden="true" />}
             </button>
-            <div className="flex shrink-0 items-center text-sm text-text-2 [&_button]:whitespace-nowrap [&_button]:border-b-2 [&_button]:border-transparent [&_button]:px-1 sm:[&_button]:px-4" role="group" aria-label="工作区模式">
-              <button type="button" aria-pressed={mode === "chat"} onClick={() => switchMode("chat")} className="hover:text-text aria-pressed:border-studio-pine aria-pressed:font-semibold aria-pressed:text-studio-pine">对话</button>
-              <button type="button" aria-pressed={mode === "super"} onClick={() => switchMode("super")} className="hover:text-text aria-pressed:border-studio-pine aria-pressed:font-semibold aria-pressed:text-studio-pine">派任务</button>
+            <div className="inline-flex shrink-0 items-center gap-0.5 rounded-[12px] border border-line bg-surface p-1 text-[13px] text-text-2" role="group" aria-label="工作区模式">
+              <button type="button" aria-pressed={mode === "chat"} onClick={() => switchMode("chat")} className="min-h-8 whitespace-nowrap rounded-[9px] px-3 font-medium transition-colors hover:text-studio-pine aria-pressed:bg-studio-pine aria-pressed:font-semibold aria-pressed:text-studio-on-pine">对话</button>
+              <button type="button" aria-pressed={mode === "super"} onClick={() => switchMode("super")} className="min-h-8 whitespace-nowrap rounded-[9px] px-3 font-medium transition-colors hover:text-studio-pine aria-pressed:bg-studio-pine aria-pressed:font-semibold aria-pressed:text-studio-on-pine">派任务</button>
             </div>
             <h1 className="sr-only">AI 助手</h1>
-            <Link
-              href="/opening/agent?context=none"
-              data-agent-topbar-new="true"
-              aria-label="新对话"
-              className={`${ui.toolbarButton} max-sm:px-2 aria-[disabled=true]:pointer-events-none aria-[disabled=true]:opacity-50`}
-              aria-disabled={startNewBlocked}
-              onClick={event => {
-                if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                event.preventDefault();
-                requestNewChat(true);
-              }}
-            >
-              <Plus size={14} aria-hidden="true" /><span className="hidden sm:inline">新对话</span><span className="sr-only sm:hidden">新对话</span>
-            </Link>
+            {!showRailPrimaryNew ? newChatLink(false) : null}
           </div>
-          <div className="flex shrink-0 items-center sm:gap-1">
-            <button type="button" className={`${ui.toolbarButton} max-sm:px-2`} aria-label="快捷命令" onClick={() => setCmdOpen(true)}>
-              <Command size={13} aria-hidden="true" /><span className="hidden md:inline">⌘K</span>
+          <div className="flex shrink-0 items-center gap-1">
+            <button type="button" className="inline-flex size-9 items-center justify-center rounded-[9px] text-text-3 transition-colors hover:bg-studio-well hover:text-studio-pine" aria-label="快捷命令" title="快捷命令 (⌘K)" onClick={() => setCmdOpen(true)}>
+              <Command size={15} aria-hidden="true" />
             </button>
-            <button type="button" className={`${ui.toolbarButton} max-sm:px-2`} aria-haspopup={narrowPanelViewport ? "dialog" : undefined} aria-expanded={suggestionsOpen && suggestionsTab === "import"} aria-controls="agent-suggestions-panel" onClick={event => { rememberPanelTrigger(event.currentTarget); event.currentTarget.focus({ preventScroll: true }); openImportDrawer(); }}>
-              <Upload size={14} aria-hidden="true" /><span className="hidden sm:inline">导入外部资料</span><span className="sr-only sm:hidden">导入外部资料</span>
+            <button type="button" className={`inline-flex size-9 items-center justify-center rounded-[9px] transition-colors ${suggestionsOpen && suggestionsTab === "import" ? "bg-studio-pine-soft text-studio-pine" : "text-text-3 hover:bg-studio-well hover:text-studio-pine"}`} title="导入外部资料" aria-haspopup={narrowPanelViewport ? "dialog" : undefined} aria-expanded={suggestionsOpen && suggestionsTab === "import"} aria-controls="agent-suggestions-panel" onClick={event => { rememberPanelTrigger(event.currentTarget); event.currentTarget.focus({ preventScroll: true }); openImportDrawer(); }}>
+              <Upload size={15} aria-hidden="true" /><span className="sr-only">导入外部资料</span>
             </button>
-            <button ref={topbarSuggestionsTriggerRef} type="button" className={`${ui.toolbarButton} max-sm:px-2`} aria-haspopup={narrowPanelViewport ? "dialog" : undefined} aria-expanded={suggestionsOpen} aria-controls="agent-suggestions-panel" onClick={event => { rememberPanelTrigger(event.currentTarget); event.currentTarget.focus({ preventScroll: true }); setPanelState(!suggestionsOpen, suggestionsTab === "import" ? "suggestions" : suggestionsTab); }}>
-              <Inbox size={14} aria-hidden="true" /><span className="hidden sm:inline">建议与记忆</span><span className="sr-only sm:hidden">建议与记忆</span>
+            <button ref={topbarSuggestionsTriggerRef} type="button" className={`inline-flex size-9 items-center justify-center rounded-[9px] transition-colors ${suggestionsOpen && suggestionsTab !== "import" ? "bg-studio-pine-soft text-studio-pine" : "text-text-3 hover:bg-studio-well hover:text-studio-pine"}`} title="建议与记忆" aria-haspopup={narrowPanelViewport ? "dialog" : undefined} aria-expanded={suggestionsOpen} aria-controls="agent-suggestions-panel" onClick={event => { rememberPanelTrigger(event.currentTarget); event.currentTarget.focus({ preventScroll: true }); setPanelState(!suggestionsOpen, suggestionsTab === "import" ? "suggestions" : suggestionsTab); }}>
+              <Inbox size={15} aria-hidden="true" /><span className="sr-only">建议与记忆</span>
             </button>
           </div>
         </div>

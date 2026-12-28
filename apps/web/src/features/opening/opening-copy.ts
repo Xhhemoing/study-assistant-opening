@@ -340,9 +340,6 @@ export const OPENING_COPY = {
     },
     cartridges: {
       backToCourses: "返回课程",
-      ieltsSectionLabel: "雅思写作与口语迁移专项练习",
-      ieltsHeading: "雅思写作批改与口语迁移",
-      ieltsFlowBadge: "Task 2 批改 → Part 3 口语复述",
       stackSectionLabel: "408 栈专项练习",
       stackProbeSummary: (count: number) =>
         `共 ${count} 道练习题 · 涵盖顺序栈状态追踪、栈顶指针约定与出栈序列判定`,
@@ -841,9 +838,6 @@ export const OPENING_COPY = {
     },
     cartridges: {
       backToCourses: "Back to courses",
-      ieltsSectionLabel: "IELTS writing and speaking transfer practice sets",
-      ieltsHeading: "IELTS writing critique & speaking transfer",
-      ieltsFlowBadge: "Task 2 critique → Part 3 speaking retell",
       stackSectionLabel: "408 stack practice set",
       stackProbeSummary: (count: number) =>
         `${count} practice probes · Sequential stack state tracing, top-pointer conventions, and pop-sequence feasibility`,

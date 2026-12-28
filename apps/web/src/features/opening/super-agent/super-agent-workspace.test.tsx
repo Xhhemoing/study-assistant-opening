@@ -1849,7 +1849,7 @@ describe("Today and Agent handoff", () => {
     await act(async () => {
       prefillButtons[1]!.click();
     });
-    expect(input.value).toBe("按 IELTS 写作四维量规批改并给改写建议");
+    expect(input.value).toBe("拆解一道高数或 408 推导题，先只提示第一步思路并检查我的推导漏洞");
     expect(document.activeElement).toBe(input);
     expect(api.dispatchRun).not.toHaveBeenCalled();
 

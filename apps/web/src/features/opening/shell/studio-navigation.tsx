@@ -54,9 +54,15 @@ export function StudioNavigation({
             data-testid={!mobile && item.href === "/opening/agent" ? "topbar-agent-link" : undefined}
             aria-current={active ? "page" : undefined}
             title={compact ? item.label : undefined}
-            className={`flex items-center justify-center focus-visible:outline-2 focus-visible:outline-focus-ring ${
-              mobile ? "min-h-12 flex-col gap-0.5 rounded-ctl text-[11px]" : "min-h-11 gap-1.5 whitespace-nowrap rounded-pill text-cap"
-            } ${active ? "bg-studio-pine-soft font-semibold text-studio-pine" : "font-medium text-text-2 hover:bg-studio-well hover:text-text"}`}
+            className={`flex items-center justify-center transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-focus-ring ${
+              mobile
+                ? "min-h-12 flex-col gap-0.5 rounded-[12px] text-[11px]"
+                : "min-h-[38px] gap-1.5 whitespace-nowrap rounded-[12px] px-3 text-ui"
+            } ${
+              active
+                ? "bg-studio-pine-soft font-semibold text-studio-pine"
+                : "font-medium text-text-2 hover:bg-studio-well hover:text-studio-pine"
+            }`}
           >
             <span className="inline-flex shrink-0 items-center justify-center">
               <Icon size={mobile ? 19 : 16} aria-hidden="true" className={mobile || compact ? undefined : "hidden lg:block"} />
