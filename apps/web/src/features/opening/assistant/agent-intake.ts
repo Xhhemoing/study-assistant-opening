@@ -10,11 +10,11 @@ export type AgentIntakePayload = {
   text: string;
   createdAt: number;
   courseId?: string;
-  sampleId?: "stem-limit" | "os-pv" | "ielts-task2";
+  sampleId?: "stem-limit" | "os-pv" | "linalg-eigen";
 };
 
 export const COLD_START_SAMPLES: ReadonlyArray<{
-  id: "stem-limit" | "os-pv" | "ielts-task2";
+  id: "stem-limit" | "os-pv" | "linalg-eigen";
   domain: string;
   title: string;
   prompt: string;
@@ -34,11 +34,11 @@ export const COLD_START_SAMPLES: ReadonlyArray<{
       "下面是一段读者-写者问题的 PV 同步伪代码，请先标出可能的死锁或竞态隐患，并向我提 1 个 30 秒的独立验证小问题：\nP(mutex); readcount++; if(readcount==1) P(rw); V(mutex); // 读文件\nP(rw); // 写文件\nV(rw);",
   },
   {
-    id: "ielts-task2",
-    domain: "雅思写作",
-    title: "重构一段空洞 Task 2 论证",
+    id: "linalg-eigen",
+    domain: "线性代数",
+    title: "判定矩阵能否相似对角化",
     prompt:
-      "请按雅思 Task 2 的 TR/CC/LR 维度指出这段话最关键的 2 处论证空洞，并给我具体的改写方向（不要直接替我重写全文）：\nNowadays technology is very important in education. Many people think online learning is good because it is convenient and saves time. However, some people say it is bad because students may get distracted easily. In conclusion, both sides have advantages and disadvantages.",
+      "请先只提示第一步判定顺序，不要直接给答案：已知 3 阶实矩阵 A 有特征值 2（代数重数 2）和 -1（代数重数 1），如何一步步判断 A 是否可相似对角化？",
   },
 ];
 

@@ -97,7 +97,7 @@ const INTENT_CHIPS: Record<SuperAgentMode, Record<OpeningLocale, readonly SuperA
       {
         id: "today-cartridges-hub",
         kind: "navigate",
-        label: "IELTS 与卡带工坊",
+        label: "专项练习集",
         href: "/opening/courses/cartridges",
         icon: "layers",
       },
@@ -127,7 +127,7 @@ const INTENT_CHIPS: Record<SuperAgentMode, Record<OpeningLocale, readonly SuperA
       {
         id: "today-cartridges-hub",
         kind: "navigate",
-        label: "IELTS & Cartridge Studio",
+        label: "Practice Sets",
         href: "/opening/courses/cartridges",
         icon: "layers",
       },
@@ -143,10 +143,10 @@ const INTENT_CHIPS: Record<SuperAgentMode, Record<OpeningLocale, readonly SuperA
         icon: "sparkles",
       },
       {
-        id: "agent-ielts-writing-rubric",
+        id: "agent-stem-step-check",
         kind: "prefill",
-        label: "按 IELTS 写作四维量规批改并给改写建议",
-        prompt: "按 IELTS 写作四维量规批改并给改写建议",
+        label: "拆解一道高数或 408 推导题，先只提示第一步",
+        prompt: "拆解一道高数或 408 推导题，先只提示第一步思路并检查我的推导漏洞",
         icon: "pen-line",
       },
       {
@@ -159,7 +159,7 @@ const INTENT_CHIPS: Record<SuperAgentMode, Record<OpeningLocale, readonly SuperA
       {
         id: "agent-cartridges-hub",
         kind: "navigate",
-        label: "卡带工坊（408 / IELTS）",
+        label: "专项练习（408）",
         href: "/opening/courses/cartridges",
         icon: "layers",
       },
@@ -173,10 +173,10 @@ const INTENT_CHIPS: Record<SuperAgentMode, Record<OpeningLocale, readonly SuperA
         icon: "sparkles",
       },
       {
-        id: "agent-ielts-writing-rubric",
+        id: "agent-stem-step-check",
         kind: "prefill",
-        label: "Review IELTS writing on all 4 criteria + rewrites",
-        prompt: "Review my IELTS writing across all four band criteria and suggest concrete rewrites",
+        label: "Unpack a calculus or CS proof with first-step hint only",
+        prompt: "Unpack this calculus or CS derivation with only a first-step hint and check my reasoning gaps",
         icon: "pen-line",
       },
       {
@@ -189,7 +189,7 @@ const INTENT_CHIPS: Record<SuperAgentMode, Record<OpeningLocale, readonly SuperA
       {
         id: "agent-cartridges-hub",
         kind: "navigate",
-        label: "Cartridge Studio (408 / IELTS)",
+        label: "Practice Sets (CS 408)",
         href: "/opening/courses/cartridges",
         icon: "layers",
       },

@@ -16,7 +16,7 @@ type Props = {
 // Keep a server-local allowlist parser so this Server Component never invokes a
 // "use client" module export at runtime on the server.
 function parseCartridgeTrack(raw: string | string[] | undefined): CartridgeTrack {
-  if (raw === "408" || raw === "ielts") return raw;
+  if (raw === "408") return raw;
   return "all";
 }
 
