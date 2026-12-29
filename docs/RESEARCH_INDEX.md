@@ -2,6 +2,7 @@
 
 | 日期 | 主题 | 3 句硬结论 | 失效条件 | 路径 |
 | --- | --- | --- | --- | --- |
+| 2026-12-29 | 期末讲义到独立作答 | 试用版保留短问和公共条件，长讲义可选页核图。二次型与运动题复测分开保留首次结果和订正。隔离库模拟到期通过，缺真人跨日证据。 | 导题、判分或统计逻辑变化后复跑，收到真实学生回访后调整优先级 | [复核与验收](research/2026-12-29-finals-priorities.md) · [八题练习包](research/2026-12-29-finals-practice.tsv) |
 | 2026-12-04 | 前端第 1 轮审计（外壳/账户菜单/反馈/分享） | 发现并修复 `FocusTimer` 被父级 `overflow-hidden` 裁切、多槽位重复挂载与 `Escape` 冲突、反馈抽屉同步 `revokeObjectURL` 与 HTTP 剪贴板失效、`logoutError` 被抽屉遮挡。React 19 原生支持 `inert` 且 `dueCount: null` 冷启动不补拉为测试锁定契约。共修复 7 处真实 P0/P1。 | `apps/web/src/features/opening/shell/` 或 `share/` 大幅重构后 | `docs/research/2026-12-04-frontend-r1-b1-shell-today.md` |
 | 2026-12-04 | 前端第 1 轮审计（AI 工作区与 Free-Explore） | 发现并修复 `AssistantView` `submitRequest` 获取会话失败致 `pending` 死锁、共享 `conversationReader` 误杀、临时态未知轮次恢复写错草稿分支、`AgentWorkspace` `?conversation=` 不同步、`CommandPalette` 先截断再过滤、讲解播放器代码块/公式破坏与 SVG 重叠及焦点断裂。共修复 9 处真实 P0/P1。 | `apps/web/src/features/opening/assistant/` 大幅重构后 | `docs/research/2026-12-04-frontend-r1-b2-agent-explore.md` |
 | 2026-12-04 | 前端第 1 轮审计（知识库/复习/教学作答） | 发现并修复教学表单 IME 合成态 `Enter` 被 `preventDefault()` 阻断、隐藏空技能标签提交死锁、`hintRestoring` 卡死、`compare()` 无守卫回写、复习暂存箱清完到期卡不解锁、连续复习切窗卸载卡片、易错点无保护读 `localStorage`、知识库清筛选跳回笔记与 `load()` 竞态。离线租约 Web Locks/`replacementPending`/重复回执属既有安全契约予以保留。 | `apps/web/src/features/opening/review/`、`library/` 或 `teaching/` 大幅重构后 | `docs/research/2026-12-04-frontend-r1-b3-library-review.md` |

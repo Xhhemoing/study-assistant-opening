@@ -102,6 +102,10 @@ export function matchesPlan(plan: { packId: string; itemId: string; dueAt: numbe
   return /^[a-f0-9]{64}$/.test(plan.receipt) && crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(plan.receipt));
 }
 
+export function challengeKey(prompt: string) {
+  return crypto.createHash("sha256").update(prompt).digest("hex");
+}
+
 export function openCompiledVariant(input: {
   packId: string; itemId: string; vaultToken: string;
   receipt: string; dueAt: number; round: "now" | "retest";
@@ -120,10 +124,12 @@ export function openCompiledVariant(input: {
   const variantPackId = `${packId}-${variantId}`;
   return {
     packId: variantPackId, itemId: variantId, prompt: variant.prompt,
-    practiceFocus: source.practiceFocus,
+    practiceFocus: source.practiceFocus, check: variant.check,
     vaultToken: sealHandout(variantPackId, {
       [variantId]: { rawSpoiler: variant.answer, choiceOption: null, capability: "final_only",
-        acceptedExprs: [variant.answer], numericTarget: source.numericTarget, practiceFocus: source.practiceFocus },
+        acceptedExprs: [variant.answer], numericTarget: source.numericTarget, practiceFocus: source.practiceFocus,
+        check: variant.check, explanation: variant.explanation,
+        ...(variant.check && round === "retest" ? { transferKey: challengeKey(variant.prompt) } : {}) },
     }, owner),
   };
 }
@@ -183,6 +189,19 @@ export function gradeCompiledExamItem(input: {
       if (!wrong) return { ok: false, code: "field_format", error: "分项格式不匹配，请按每一栏分别作答。" };
       mismatched = wrong;
       matched = !wrong.length;
+    } else if (entry.check) {
+      const expected = entry.acceptedExprs[0]!.split(";").map(s => s.trim());
+      const parts = answer.split(/[;；]/).map(s => s.trim());
+      if (parts.length !== expected.length || parts.some(s => !s)) {
+        return { ok: false, code: "field_format", error: "请把判断依据和结果都填完，再一起核对。" };
+      }
+      mismatched = expected.flatMap((value, i) => {
+        const part = parts[i]!;
+        if (entry.check === "form" && i === 2) return part === value ? [] : [i];
+        const number = hasAmbiguousNumberJoin(part) ? null : evaluateMathExpression(part);
+        return number !== null && Math.abs(number - evaluateMathExpression(value)!) < 1e-8 ? [] : [i];
+      });
+      matched = !mismatched.length;
     } else if (!entry.choiceOption && hasAmbiguousNumberJoin(trimmed)) {
       return { ok: false, code: "missing_operator", error: "请在相邻的数之间写明运算符，带分数可以写成整数加分数。" };
     } else if (entry.choiceOption) {
@@ -232,10 +251,10 @@ export function gradeCompiledExamItem(input: {
     ...(mismatched?.length ? { mismatched } : {}),
     // A same-method variant is practice even after the delay, never independent transfer evidence.
     masteryOutcome: matched ? "hollow" : "retry",
-    ...(entry.variants && trimmed && !input.revealSpoiler ? {
+    ...(entry.variants && trimmed && !input.revealSpoiler && (matched || !entry.variants[1].check) ? {
       variantPlan: { dueAt, receipt: variantReceipt(input.packId, input.itemId, dueAt, owner) },
     } : {}),
-    revealedSpoiler: shouldReveal ? spoilerDisplay : null,
+    revealedSpoiler: shouldReveal ? [spoilerDisplay, entry.explanation].filter(Boolean).join("\n") || null : null,
     feedbackZh: matched
       ? input.assisted
         ? "核验通过（受助零权，仅记入练习记录，不计独立掌握）。"

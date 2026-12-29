@@ -1,18 +1,24 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { CheckCircle2, Lock, RotateCcw, ShieldAlert, X } from "lucide-react";
+import { CheckCircle2, ChevronLeft, ChevronRight, Lock, RotateCcw, ShieldAlert, X } from "lucide-react";
 import type { CompiledExamPack, PublicCompiledExamItem } from "@aistudy/domain";
 import { getVerifiedSessionNamespace } from "../../../auth/session-identity";
+import { INTAKE_STORAGE_ERROR, openAgentDraft } from "../../assistant/agent-intake";
+import { useStudyAssistantContext } from "../../assistant/current-study-context";
 import { FreeProof } from "./free-proof";
+import { MathProse } from "./math1-formula-text";
 import { requestedRetest, saveRetestEvent } from "../workbench-identity";
-import { fetchHandoutRetests, handoutHeaders, handoutStorageKey, type HandoutCounts, type HandoutRow, type VariantPlan } from "./handout-client";
+import { fetchHandoutRetests, handoutHeaders, handoutStorageKey, type FirstAttempt, type HandoutCounts, type HandoutRow, type VariantPlan } from "./handout-client";
 
 export type Math1CompiledPackPanelProps = Readonly<{
   locale?: "zh" | "en";
   pack: CompiledExamPack;
   vaultToken: string;
   onClose: () => void;
+  original?: React.ReactNode;
+  startAt?: number;
+  instructions?: string;
   initialVariant?: undefined;
   backLabel?: string;
 }>;
@@ -21,11 +27,35 @@ function validPlan(plan?: VariantPlan): plan is VariantPlan {
   return !!plan && Number.isSafeInteger(plan.dueAt) && plan.dueAt > 0 && plan.dueAt < 8.64e15 && /^[a-f0-9]{64}$/.test(plan.receipt);
 }
 type Variant = { packId: string; itemId: string; prompt: string; vaultToken: string; round: "now" | "retest";
+  check?: "turns" | "form";
   practiceFocus?: PublicCompiledExamItem["practiceFocus"] };
 type PracticeItem = Pick<PublicCompiledExamItem, "id" | "label" | "prompt" | "capability" | "interactionKind"
-  | "hasSealedSpoiler" | "engineLabelZh" | "reasonZh" | "options" | "variantStatus" | "practiceFocus" | "fields" | "freeProof">;
+  | "hasSealedSpoiler" | "engineLabelZh" | "reasonZh" | "options" | "variantStatus" | "practiceFocus" | "fields" | "freeProof" | "changedCondition">;
+
+const firstLabels = {
+  independent: ["首次独立答对", "Correct on first unaided attempt"],
+  missed: ["首次未答对", "Incorrect on first attempt"],
+  assisted: ["首次用过帮助", "Help on first attempt"],
+  practice: ["只记练习", "Practice only"],
+};
 
 const prompts = {
+  eigen: [
+    ["把向量写成 (x, y)。T(v) 和 v 同方向或反方向时，两个分量分别满足什么方程？", "Write v = (x,y) and compare the two components of T(v) = λv."],
+    ["先固定一个特征值，再找所有能让 T(v) = λv 成立的非零方向。重根能保证方向也有两个吗？", "Fix one eigenvalue. Which nonzero directions work? Does a repeated root guarantee two directions?"],
+  ],
+  stack: [
+    ["按给定顺序入栈。要弹出下一个元素时，栈顶是谁？", "Push in the given order. Who is on top when the next element must leave?"],
+    ["把元素当作叠起来的盘子。如果目标在下面，需要先拿走哪一个？", "Think of stacked plates. Which plate would you have to lift before reaching the one you want?"],
+  ],
+  limit: [
+    ["先代入趋近的值。分子和分母是否同时为零？", "Substitute the limiting value. Do the numerator and denominator both vanish?"],
+    ["极限看的是附近的值。能先把分子写成乘积，再在去心邻域内约分吗？", "Can you factor the numerator and cancel a common factor away from the limit point?"],
+  ],
+  form: [
+    ["把二次型写成对称矩阵时，哪两个位置一起给出了 xy 项？", "Which two entries contribute to the xy term?"],
+    ["沿 x 轴取值为正。再配方，看剩下那项能不能让结果变成负数。", "The x-axis gives a positive value. Complete the square and check the remaining term."],
+  ],
   motion: [
     ["速度在哪些时刻变号？先标在时间轴上。", "Mark where the velocity changes sign on the time axis."],
     ["试着分别读里程表和地图。哪一个会把折返的路也加进去？", "Compare an odometer with a position marker. Which counts a return trip?"],
@@ -44,7 +74,16 @@ const prompts = {
   ],
 } as const;
 
+function hintsFor(item: PracticeItem) {
+  if (item.practiceFocus) return prompts[item.practiceFocus];
+  if (/\beigenvectors?\b|特征向量/i.test(item.prompt)) return prompts.eigen;
+  if (/入栈.*出栈/.test(item.prompt)) return prompts.stack;
+  if (/\blim(?:\b|_)/.test(item.prompt) && /[²^].*\//.test(item.prompt)) return prompts.limit;
+  if (/symmetric|对称矩阵/i.test(item.prompt) && /xy/.test(item.prompt)) return [prompts.form[0]] as const;
+}
+
 type ItemGradeState = Readonly<{
+  firstResult?: FirstAttempt["result"] | null;
   verified: boolean;
   correct: boolean | null;
   checkedAnswer?: string;
@@ -58,9 +97,12 @@ type ItemGradeState = Readonly<{
   variantPlan?: VariantPlan;
 }>;
 
+// A manual checkbox is reversible until submission. An opened hint is not.
+type Assistance = boolean | "hint";
 type PersistedPackProgress = Readonly<{
+  cursor?: number;
   answers: Record<string, string>;
-  assistedMap: Record<string, boolean>;
+  assistedMap: Record<string, Assistance>;
   grades: Record<string, ItemGradeState>;
   updatedAt: number;
   resume?: { title: string; vaultToken: string };
@@ -94,6 +136,7 @@ function loadPackProgress(key: string, packId: string): PersistedPackProgress | 
     assistedMap: entry.assistedMap && typeof entry.assistedMap === "object" ? entry.assistedMap : {},
     grades: entry.grades && typeof entry.grades === "object" ? entry.grades : {},
     resume: entry.resume,
+    cursor: entry.cursor,
     updatedAt: typeof entry.updatedAt === "number" ? entry.updatedAt : Date.now(),
   };
 }
@@ -110,6 +153,10 @@ function savePackProgress(key: string, packId: string, patch: PersistedPackProgr
     if (!all) return null;
     const saved = all[packId];
     const answers = { ...saved?.answers, ...patch.answers };
+    const assistedMap = { ...saved?.assistedMap };
+    for (const [id, value] of Object.entries(patch.assistedMap)) {
+      if (assistedMap[id] !== "hint") assistedMap[id] = value;
+    }
     // A delayed write can meet an earlier appointment made by the other tab.
     // Keep its complete plan (time and matching receipt) with the new feedback.
     const restored: Record<string, ItemGradeState> = {};
@@ -132,10 +179,11 @@ function savePackProgress(key: string, packId: string, patch: PersistedPackProgr
     }
     all[packId] = {
       answers,
-      assistedMap: { ...saved?.assistedMap, ...patch.assistedMap },
+      assistedMap,
       grades: { ...saved?.grades, ...patch.grades, ...restored },
       updatedAt: patch.updatedAt,
       resume: patch.resume ?? saved?.resume,
+      cursor: patch.cursor ?? saved?.cursor,
     };
     const entries = Object.entries(all)
       .sort((a, b) => (b[1]?.updatedAt ?? 0) - (a[1]?.updatedAt ?? 0))
@@ -150,7 +198,7 @@ function savePackProgress(key: string, packId: string, patch: PersistedPackProgr
 
 type RetestState = "ready" | "retry" | "assisted" | "complete";
 
-function retestState(grade: ItemGradeState | undefined, usedHint?: boolean): RetestState {
+function retestState(grade: ItemGradeState | undefined, usedHint?: Assistance): RetestState {
   if (!grade) return "ready";
   if (grade.retrying) return "retry";
   // Older saves have only the checkbox and feedback. A correct answer normally
@@ -200,8 +248,8 @@ function VariantButtons({ packId, vaultToken, itemId, plan, isEn, onOpen, retest
       setBusy(false);
     }
   }
-  const style = "min-h-9 rounded-md border border-line bg-studio-float px-3 text-xs font-medium text-studio-pine disabled:opacity-50";
-  return <div className="flex flex-wrap items-center gap-2 pt-2 text-xs text-text-2">
+  const style = "min-h-11 rounded-ctl border border-line bg-studio-float px-3 text-sm font-medium text-studio-pine hover:bg-studio-pine-soft disabled:opacity-50";
+  return <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-2 text-sm text-text-2">
     <button type="button" className={style} disabled={busy} onClick={() => void open("now")}>
       {isEn ? "Practice a variant" : "练一道变式"}
     </button>
@@ -253,8 +301,9 @@ function acknowledgeMigration(key: string, receipts: readonly string[]) {
   try { window.localStorage.setItem(key, JSON.stringify(all)); } catch { /* Safe to retry a duplicate migration. */ }
 }
 
-export function Math1ImportedRetests({ locale, onQueueChange, backLabel }: Pick<Math1CompiledPackPanelProps, "locale" | "backLabel"> & {
+export function Math1ImportedRetests({ locale, onQueueChange, onPracticeChange, backLabel }: Pick<Math1CompiledPackPanelProps, "locale" | "backLabel"> & {
   onQueueChange?: (counts: HandoutCounts) => void;
+  onPracticeChange?: (open: boolean) => void;
 }) {
   const isEn = locale === "en";
   const [key] = useState(progressKey);
@@ -262,6 +311,7 @@ export function Math1ImportedRetests({ locale, onQueueChange, backLabel }: Pick<
   const [now, setNow] = useState(Date.now);
   const [active, setActive] = useState<{ packId: string; title: string; vaultToken?: string; variant: Variant }>();
   const [rows, setRows] = useState<HandoutRow[]>([]);
+  const [history, setHistory] = useState<FirstAttempt[]>([]);
   const [sync, setSync] = useState<"loading" | "account" | "offline" | "local" | "expired">(signedIn ? "loading" : "local");
   useEffect(() => {
     if (active) return;
@@ -279,6 +329,7 @@ export function Math1ImportedRetests({ locale, onQueueChange, backLabel }: Pick<
         if (!queue) { setRows([]); setSync("expired"); return; }
         if (queue.migrated?.length) acknowledgeMigration(key, queue.migrated);
         setRows(queue.retests);
+        setHistory(queue.history);
         setSync("account");
       } catch {
         if (signal.aborted || key !== progressKey()) return;
@@ -312,25 +363,32 @@ export function Math1ImportedRetests({ locale, onQueueChange, backLabel }: Pick<
     onQueueChange?.({ ready, upcoming: rows.length - ready, unavailable: sync === "loading" || sync === "offline" || sync === "expired" });
   }, [ready, rows.length, onQueueChange, sync]);
   if (active) return <Math1CompiledPackPanel locale={locale} pack={active} initialVariant={active.variant}
-    vaultToken={active.vaultToken} onClose={() => setActive(undefined)}
+    vaultToken={active.vaultToken} onClose={() => { setActive(undefined); onPracticeChange?.(false); }}
     backLabel={backLabel} />;
   if (sync === "loading") return <p role="status" className="p-3 text-sm text-text-2">{isEn ? "Checking handout retests…" : "正在读取讲义复测…"}</p>;
   if (sync === "expired") return <p role="status" className="p-3 text-sm text-text-2">{isEn
     ? "Sign in again to see your handout retests." : "请重新登录后查看讲义复测。"}</p>;
-  if (!rows.length && sync !== "offline") return null;
-  return <details open={ready > 0 || sync === "offline"} className="mx-auto mb-4 max-w-[68ch] px-4 pt-3 text-sm text-text">
-    <summary className="cursor-pointer font-semibold">{isEn ? "Handout retests" : "讲义复测"} · {rows.length}</summary>
+  if (!rows.length && !history.length && sync !== "offline") return null;
+  return <details open={ready > 0 || sync === "offline" || history.length > 0} className="mx-auto mb-4 max-w-[68ch] px-4 pt-3 text-sm text-text">
+    <summary className="min-h-11 cursor-pointer py-3 font-semibold">{isEn ? "Handout retests" : "讲义复测"} · {rows.length}</summary>
     <p className="mt-2 text-xs leading-5 text-text-2">{sync === "offline"
       ? (isEn ? "Could not sync. Showing this browser’s saved retests only." : "未能同步，仅显示本机保存的复测。")
       : sync === "account" ? (isEn ? "Available on your other devices. Practice does not change course mastery." : "登录同一账号即可在其他设备上复测。练习结果不计入课程掌握度。")
       : (isEn ? "Saved in this browser. Practice here does not change course mastery." : "保存在这台设备的浏览器里，练习结果不计入课程掌握度。")}</p>
     {[...rows].sort((a,b) => Number(String(b.plan.dueAt) === requestedRetest()) - Number(String(a.plan.dueAt) === requestedRetest()))
-      .map(({ packId, title, vaultToken, itemId, plan, retest }) => <div key={packId + itemId} className="border-b border-line py-3">
+      .map(({ packId, title, vaultToken, itemId, plan, retest }) => <div key={packId + itemId} className="border-b border-line py-3 [overflow-wrap:anywhere]">
       {String(plan.dueAt) === requestedRetest() ? (isEn ? "Scheduled retest" : "日历预约的复测") : title} · {isEn ? "Q" : "题目 "}{itemId.slice(5)}
       {retest === "assisted" && <span>{isEn ? " · Used a hint" : " · 上次看过提示"}</span>}
       <VariantButtons {...{ packId, itemId, plan, isEn, retest }} vaultToken={vaultToken}
-        onOpen={variant => setActive({ packId, title, vaultToken, variant })} />
+        onOpen={variant => { setActive({ packId, title, vaultToken, variant }); onPracticeChange?.(true); }} />
     </div>)}
+    {sync === "account" && history.length > 0 && <div className="mt-3 border-t border-line pt-2 text-sm">
+      <h3 className="font-semibold">{isEn ? "Recent first attempts · changed conditions" : "换条件复测 · 最近的首次作答"}</h3>
+      {history.map(h => <p key={h.itemId + h.firstAt + h.title} className="mt-1 break-words tabular-nums">
+        {new Date(h.firstAt).toLocaleDateString()} · {h.title} · {isEn ? "Q" : "第 "}{h.itemId.slice(5)}{!isEn && " 题"}
+        {h.sourceAssisted && (isEn ? " · Help on original" : " · 原题受助")} · {firstLabels[h.result][isEn ? 1 : 0]}
+      </p>)}
+    </div>}
   </details>;
 }
 
@@ -344,6 +402,19 @@ export function Math1CompiledPackPanel(props: PackViewProps) {
   return <PackView key={props.pack.packId} {...props} />;
 }
 
+function questionStem(item: PracticeItem) {
+  const first = item.interactionKind === "mcq" && item.options?.[0];
+  if (first) {
+    const option = first.text.replace(/\s+/g, " ");
+    for (const match of item.prompt.matchAll(/(?:^|\s)A\s*[.、．)）]\s*/g)) {
+      if (item.prompt.startsWith(option, match.index + match[0].length)) return item.prompt.slice(0, match.index).trim();
+    }
+  }
+  return item.prompt;
+}
+
+const blindRetest = { isQuestion: true, context: { label: "讲义复测" }, blockedReason: "请先独立提交复测，再打开本题辅导。" };
+
 function PackView({
   locale,
   pack,
@@ -351,35 +422,64 @@ function PackView({
   onClose,
   backLabel,
   initialVariant,
+  original,
+  startAt,
+  instructions,
 }: PackViewProps) {
   const isEn = locale === "en";
   const [variant, setVariant] = useState(initialVariant);
+  const [confirmed, setConfirmed] = useState<Variant>();
+  const changed = variant?.round === "retest" && !!variant.check;
+  useStudyAssistantContext(variant?.round === "retest" ? blindRetest : null);
   // Every open receives a fresh variant. A late response for a closed view
   // must not uncover its answer when the student opens the same retest again.
   const [visibleAttempt, setVisibleAttempt] = useState<Variant>();
   const heading = useRef<HTMLHeadingElement>(null);
+  const panel = useRef<HTMLElement>(null);
+  function showFeedback(id: string) {
+    requestAnimationFrame(() => {
+      const item = Array.from(panel.current?.querySelectorAll<HTMLElement>("article:not([hidden])") ?? [])
+        .find(el => el.dataset.testid === "compiled-item-" + id);
+      item?.querySelector('[role="alert"],[data-reply]')?.scrollIntoView?.({ block: "nearest" });
+    });
+  }
   useEffect(() => { if (variant) heading.current?.focus(); }, [variant]);
   const [key] = useState(progressKey);
   const [savedPack] = useState(() => loadPackProgress(key, pack.packId));
+  const [cursor, setCursor] = useState(() => {
+    const target = startAt ?? savedPack?.cursor ?? 0;
+    return "items" in pack && Number.isInteger(target) && pack.items[target] ? target : 0;
+  });
+  const [showAll, setShowAll] = useState(false);
+  function moveTo(index: number) {
+    setCursor(index);
+    setShowAll(false);
+    heading.current?.focus({ preventScroll: true });
+    heading.current?.scrollIntoView?.({ block: "start" });
+  }
   const [answers, setAnswers] = useState<Record<string, string>>(savedPack?.answers ?? {});
-  const [assistedMap, setAssistedMap] = useState<Record<string, boolean>>(savedPack?.assistedMap ?? {});
+  const [assistedMap, setAssistedMap] = useState<Record<string, Assistance>>(savedPack?.assistedMap ?? {});
+  const [hint, setHint] = useState<{ id: string; step: 0 | 1 }>();
+  const [shown, setShown] = useState<Record<string, boolean>>({});
   const [grades, setGrades] = useState<Record<string, ItemGradeState>>(savedPack?.grades ?? {});
   const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [errorById, setErrorById] = useState<Record<string, string>>({});
   const [guide, setGuide] = useState<{ packId: string; id: string; fields: NonNullable<PracticeItem["fields"]> }>();
 
   // Track this panel separately from the most recent snapshot in storage.
-  const lastSave = useRef({ answers, assistedMap, grades });
+  const lastSave = useRef({ answers, assistedMap, grades, cursor: savedPack?.cursor ?? 0 });
   const [unsaved, setUnsaved] = useState(false);
   const save = useCallback(() => {
     const before = lastSave.current;
-    const current = { answers, assistedMap, grades };
-    if (answers === before.answers && assistedMap === before.assistedMap && grades === before.grades) return;
+    const current = { answers, assistedMap, grades, cursor };
+    const moved = !initialVariant && cursor !== before.cursor;
+    if (!moved && answers === before.answers && assistedMap === before.assistedMap && grades === before.grades) return;
     const changedGrades = edits(before.grades, grades);
     const saved = savePackProgress(key, pack.packId, {
       answers: edits(before.answers, answers),
       assistedMap: edits(before.assistedMap, assistedMap),
       grades: changedGrades,
+      cursor: moved ? cursor : undefined,
       updatedAt: Date.now(),
       resume: vaultToken && Object.values(changedGrades).some(g => validPlan(g?.variantPlan))
         ? { title: pack.title, vaultToken }
@@ -392,7 +492,7 @@ function PackView({
       setGrades(prev => prev === grades ? current.grades : prev);
     }
     lastSave.current = current;
-  }, [key, pack.packId, pack.title, vaultToken, answers, assistedMap, grades]);
+  }, [key, pack.packId, pack.title, vaultToken, answers, assistedMap, grades, cursor, initialVariant]);
   useEffect(save, [save]);
 
   function retryRetest(id: string, grade: ItemGradeState) {
@@ -434,9 +534,12 @@ function PackView({
     if (!revealSpoiler && !raw) {
       const message = item.capability === "unverified_refused" ? "请先写下你的思路，再提交自核。" : "请先填写或选择答案后再提交检查。";
       setErrorById((prev) => ({ ...prev, [item.id]: isEn ? "Write or select your answer first." : message }));
+      showFeedback(item.id);
       return;
     }
+    const latest = variant ? null : loadPackProgress(key, pack.packId);
     const assisted = !!item.freeProof || revealSpoiler || Boolean(assistedMap[item.id]) || Boolean(grades[item.id]?.assisted && !grades[item.id]?.retrying)
+      || Boolean(latest?.assistedMap[item.id] || latest?.grades[item.id]?.assisted)
       || (variant?.round === "retest" && (
         retestState(grades[item.id]) === "assisted"
         || (key === progressKey() && savedRetestHint(loadPackProgress(key, pack.packId), item.id))
@@ -457,6 +560,7 @@ function PackView({
           // Preserve blank first or last fields. Their positions matter when marking a partial attempt.
           userAnswer: item.fields ? answers[item.id] ?? "" : raw,
           assisted,
+          ...(changed && { firstSight: confirmed === variant }),
           ...(revealSpoiler ? { revealSpoiler: true } : {}),
         }),
       });
@@ -473,7 +577,11 @@ function PackView({
       if (key !== progressKey()) return;
       const result = json.result;
       if (variant?.round === "retest") setVisibleAttempt(variant);
-      if (revealSpoiler) setAssistedMap(prev => ({ ...prev, [item.id]: true }));
+      if (revealSpoiler) setAssistedMap(prev => ({ ...prev, [item.id]: variant ? true : "hint" }));
+      if (!variant) {
+        setHint(prev => prev?.id === item.id ? undefined : prev);
+        setShown(prev => ({ ...prev, [item.id]: !!result.revealedSpoiler }));
+      }
       setGrades(prev => ({ ...prev, [item.id]: {
         ...result, assisted, checkedAnswer: raw,
         variantPlan: !result.variantPlan?.synced && validPlan(prev[item.id]?.variantPlan) ? prev[item.id]?.variantPlan : result.variantPlan,
@@ -482,6 +590,7 @@ function PackView({
       setErrorById((prev) => ({ ...prev, [item.id]: isEn ? "Check your connection and try again." : "网络异常，未能完成检查。" }));
     } finally {
       finishRequest(item.id);
+      showFeedback(item.id);
     }
   }
 
@@ -491,65 +600,116 @@ function PackView({
     capability: "final_only", interactionKind: "free_expr", practiceFocus: variant.practiceFocus,
     hasSealedSpoiler: true, engineLabelZh: "核对最终答案", reasonZh: "",
   }] : "items" in pack ? pack.items : [];
+  const multi = !variant && items.length > 1;
+  const progress = items.map(({ id, practiceFocus }) => {
+    const grade = grades[id];
+    const draft = (answers[id] ?? "").trim();
+    if (!grade || grade.checkedAnswer !== draft) {
+      const started = (practiceFocus === "motion" ? /[^;\s]/.test(draft) : !!draft) || !!answers[id + "-note"]?.trim() || !!answers[id + "-proof"]?.trim();
+      return { pending: true, label: started ? (isEn ? "Draft" : "草稿") : (isEn ? "Not started" : "未作答") };
+    }
+    if (!grade.verified) return { label: isEn ? "Self-check" : "已记录，自查" };
+    if (!grade.correct) return { retry: true, label: isEn ? "Retry" : "待订正" };
+    return { done: true, assisted: grade.assisted, label: grade.assisted ? (isEn ? "With help" : "受助答对") : (isEn ? "Correct" : "已答对") };
+  });
+  const corrections = progress.filter(item => item.retry).length;
+  const withHelp = progress.filter(item => item.assisted).length;
+  const retry = progress.findIndex((item, i) => item.retry && i !== cursor);
+  const pending = progress.findIndex((item, i) => item.pending && i !== cursor);
   return (
     <section
+      ref={panel}
       data-testid="math1-compiled-pack-panel"
       aria-label={isEn ? "Imported questions" : "导入试卷无剧透演练"}
-      className="mx-auto max-w-[68ch] space-y-5 border-b border-line pb-6"
+      className="mx-auto min-w-0 max-w-[68ch] space-y-3 border-b border-line pb-5 [overflow-wrap:anywhere]"
     >
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line-hair pb-3">
-        <div>
-          <p className="text-[11px] font-medium text-studio-pine">{isEn ? "Practice with your own questions" : "我的试卷练习"}</p>
-          <h2 ref={heading} tabIndex={-1} className="mt-0.5 font-serif text-lg font-semibold text-text">{variant ? variantLabel : pack.title}</h2>
+        <div className="min-w-0 flex-1">
+          <h2 ref={heading} tabIndex={-1} className="scroll-mt-4 font-serif text-xl font-semibold text-text focus:outline-none">
+            {variant ? variantLabel : pack.title === "导入试卷冲刺包" ? (isEn ? "My questions" : "我的讲义") : pack.title}
+          </h2>
           {variant && <p className="mt-1 text-xs text-text-2">
-            {isEn ? "Use the same method. This counts as practice only." : "解法相同，计算量相近。结果仅记为练习。"}
+            {changed ? (isEn ? "Check what changed. Correcting a later attempt will not replace the first." : "先看条件变在哪里。之后可以订正，首次结果单独保留。")
+              : (isEn ? "Use the same method. This counts as practice only." : "解法相同，计算量相近。结果仅记为练习。")}
           </p>}
-          {!variant && !isEn && "adaptation" in pack && pack.adaptation.coverageManifest && (
-            <p className="mt-1 text-xs text-text-2">{pack.adaptation.coverageManifest.honestSummaryZh}</p>
-          )}
+          {multi && <p className="mt-1 text-sm tabular-nums text-text-2">
+            {isEn ? "Correct" : "本次答对"} {progress.filter(item => item.done).length} / {items.length}
+            {withHelp > 0 && (isEn ? " · With help " : " · 其中受助 ") + withHelp}
+          </p>}
         </div>
         <button
           type="button"
           onClick={variant && !initialVariant ? () => setVariant(undefined) : onClose}
-          className="inline-flex min-h-9 items-center gap-1 rounded-md border border-line bg-studio-float px-2.5 text-xs text-text-2 hover:text-text"
+          className="inline-flex min-h-11 items-center gap-1 rounded-ctl border border-line px-3 text-sm text-text-2 hover:text-text"
         >
           <X className="h-3.5 w-3.5" />
           {variant && !initialVariant ? (isEn ? "Back to my questions" : "返回我的讲义") : backLabel ?? (isEn ? "Back to practice" : "返回冲刺卷")}
         </button>
       </div>
 
+      {!variant && instructions && <p className="border-l-2 border-studio-pine pl-3 text-sm leading-6 text-text-2">
+        <strong className="font-medium text-text">{isEn ? "Exam instructions" : "考场要求"}</strong> · {instructions}
+      </p>}
+      {multi && <div className="flex items-center justify-between gap-3">
+        <select className="min-h-11 min-w-0 flex-1 rounded-ctl border border-line bg-studio-panel px-2 text-base text-text"
+          aria-label={isEn ? "Jump to question" : "跳到题目"} value={cursor}
+          onChange={event => { setCursor(Number(event.target.value)); setShowAll(false); }}>
+          {progress.map(({ label }, i) => <option key={i} value={i}>
+            {isEn ? "Question " + (i + 1) : "第 " + (i + 1) + " 题"} · {label}
+          </option>)}
+        </select>
+        <button type="button" aria-pressed={showAll} onClick={() => setShowAll(!showAll)}
+          className="min-h-11 px-2 text-sm font-medium text-studio-pine">
+          {showAll ? (isEn ? "One question" : "逐题练习") : (isEn ? "Full paper" : "查看整卷")}
+        </button>
+      </div>}
+      {!variant && original && <details className="text-sm">
+        <summary className="min-h-11 cursor-pointer py-3 text-studio-pine">{isEn ? "Compare with the original image" : "对照题目原图"}</summary>
+        {original}
+      </details>}
       {unsaved && (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-2 text-sm text-vermilion">
           <span>{isEn
             ? "Changes aren’t saved. Keep this page open."
             : "进度还没保存，请先别关页面。"}</span>
-          <button type="button" className="min-h-10 rounded-md border border-current px-3" onClick={save}>
+          <button type="button" className="min-h-11 rounded-md border border-current px-3" onClick={save}>
             {isEn ? "Retry save" : "重新保存"}
           </button>
         </div>
       )}
 
-      <div className="divide-y divide-line-hair">
-        {items.map((source) => {
+      <div className={showAll ? "divide-y divide-line-hair" : ""}>
+        {items.map((source, index) => {
           const guided = guide?.packId === pack.packId && guide.id === source.id;
           const item = guided ? { ...source, fields: guide.fields } : source;
           const label = item.prompt.startsWith(item.label.replace(/\s+/g, " ").trim()) ? null : item.label;
           const previous = grades[item.id];
-          const changedFields = item.fields && previous?.checkedAnswer !== undefined
-            && previous.checkedAnswer !== (answers[item.id] ?? "").trim();
-          const grade = previous?.retrying || changedFields ? undefined : previous;
-          const checkedOption = item.options?.find(opt => opt.id === grade?.checkedAnswer);
+          const changedAnswer = previous?.checkedAnswer !== undefined && previous.checkedAnswer !== (answers[item.id] ?? "").trim();
+          const grade = previous?.retrying || (!variant && changedAnswer) ? undefined : previous;
+          const checkedOption = item.options?.find(opt => opt.id === previous?.checkedAnswer);
           const assistedRetest = variant?.round === "retest" && retestState(previous, assistedMap[item.id]) === "assisted";
           const err = errorById[item.id];
           const val = answers[item.id] ?? "";
           const motion = item.practiceFocus === "motion";
-          const fields: PracticeItem["fields"] = item.fields ?? (motion
+          const fields: PracticeItem["fields"] = item.fields ?? (variant?.check === "form" ? [
+            { label: isEn ? "Symmetric entry H₁₂" : "对称矩阵的 H₁₂" },
+            { label: isEn ? "det H" : "行列式 det H" },
+            { label: isEn ? "PD definite / PSD semidefinite only / IND indefinite" : "PD 正定 / PSD 半正定且非正定 / IND 不定", choices: ["PD", "PSD", "IND"] },
+          ] : motion
             ? (isEn ? ["Distance (m)", "Average velocity (m/s)", "Average speed (m/s)"]
-              : ["路程（m）", "平均速度（m/s）", "平均速率（m/s）"]).map(label => ({ label })) : undefined);
-          const separator = motion ? ";" : "\n";
+              : ["路程（m）", "平均速度（m/s）", "平均速率（m/s）"])
+              .concat(variant?.check === "turns" ? [isEn ? "Reversals inside the interval" : "区间内改变方向的次数"] : []).map(label => ({ label })) : undefined);
+          const separator = motion || variant?.check ? ";" : "\n";
           const parts = val.split(separator);
-          const hints = item.practiceFocus && prompts[item.practiceFocus];
+          const hints = hintsFor(item);
+          const step = hint?.id === item.id ? hint.step : undefined;
+          const showReference = !!grade?.revealedSpoiler && (!!variant || shown[item.id]);
+          const assistedOriginal = !variant && !!(previous?.assisted || assistedMap[item.id] === "hint");
           const isBusy = pendingIds.has(item.id);
+          function edit(text: string) {
+            if (err) setErrorById(prev => ({ ...prev, [item.id]: "" }));
+            setAnswers(prev => ({ ...prev, [item.id]: text }));
+          }
           if (assistedRetest && grade && visibleAttempt !== variant) {
             return (
               <article key={item.id} data-testid={`compiled-item-${item.id}`} className="space-y-3 py-4">
@@ -560,13 +720,13 @@ function PackView({
                 </p>
                 <div className="flex flex-wrap items-center gap-4">
                   <button type="button" disabled={isBusy} onClick={() => retryRetest(item.id, grade)}
-                    className="min-h-10 rounded-lg bg-studio-pine px-4 text-sm font-semibold text-studio-on-pine">
+                    className="min-h-11 rounded-lg bg-studio-pine px-4 text-sm font-semibold text-studio-on-pine">
                     {isEn ? "Try again" : "重新做"}
                   </button>
                   <button type="button" disabled={isBusy} onClick={() => {
                     setVisibleAttempt(variant);
                     heading.current?.focus();
-                  }} className="min-h-10 text-sm text-text-2 underline underline-offset-2">
+                  }} className="min-h-11 text-sm text-text-2 underline underline-offset-2">
                     {isEn ? "Review last attempt" : "查看上次作答"}
                   </button>
                 </div>
@@ -578,41 +738,44 @@ function PackView({
           const writeProof = item.freeProof && getVerifiedSessionNamespace();
           const submitLabel = isEn
             ? selfCheck ? (item.hasSealedSpoiler ? "Submit and compare" : "Self-check") : "Check answer"
-            : selfCheck ? (item.hasSealedSpoiler ? "提交思路并解封自核" : "提交思路自核") : "提交检查";
+            : selfCheck ? (item.hasSealedSpoiler ? "对照参考答案" : "记录思路，自行核对") : "提交检查";
           return (
-            <article key={item.id} data-testid={`compiled-item-${item.id}`} className="space-y-3 py-4">
+            <article key={item.id} hidden={multi && !showAll && cursor !== index}
+              data-testid={`compiled-item-${item.id}`} className="min-w-0 space-y-3 py-2">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                {label && <span className="font-semibold text-text">{label}</span>}
+                {multi && showAll && <span className="font-semibold text-text">{isEn ? "Question " + (index + 1) : "第 " + (index + 1) + " 题"}</span>}
                 <div className="flex flex-wrap items-center gap-1.5">
                   {item.hasSealedSpoiler && (
-                    <span className="inline-flex items-center gap-1 text-[11px] text-text-3">
+                    <span className="inline-flex items-center gap-1 text-xs text-text-2">
                       <Lock className="h-3 w-3" />
-                      {isEn ? (grade?.revealedSpoiler ? "Answer shown" : "Answer hidden") : grade?.revealedSpoiler ? "已解封核对" : "已封存答案"}
+                      {isEn ? (showReference ? "Answer shown" : "Answer hidden") : showReference ? "答案已展开" : "答案已遮住"}
                     </span>
                   )}
                   <span
                     className={
                       item.capability === "step_verifiable"
-                        ? "text-[11px] font-medium text-studio-pine"
+                        ? "text-xs font-medium text-studio-pine"
                         : item.capability === "final_only"
-                          ? "text-[11px] text-text-2"
-                          : "text-[11px] font-medium text-vermilion"
+                          ? "text-xs text-text-2"
+                          : "text-xs font-medium text-vermilion"
                     }
                   >
-                    {isEn ? (item.freeProof ? "Proof review" : selfCheck ? "Self-check" : item.capability === "step_verifiable" ? "Check each part" : "Final answer check") : item.engineLabelZh}
+                    {item.freeProof ? (isEn ? "Proof review" : "检查证明") : selfCheck ? (isEn ? "Self-check" : "自行核对")
+                      : fields ? (isEn ? "Check each part" : "分项核对") : (isEn ? "Final answer check" : "只核对答案")}
                   </span>
                 </div>
               </div>
 
-              <p className="text-sm leading-relaxed text-text">{item.prompt}</p>
+              <p className="whitespace-pre-wrap text-base leading-7 text-text sm:text-lg sm:leading-8"><MathProse text={questionStem(item)} /></p>
               {item.variantStatus === "ready" && !grade && <p className="text-xs text-text-2">
-                {key === PACK_PROGRESS_KEY
+                {item.changedCondition ? (isEn ? "Correct this question to schedule a changed-condition retest in 48 hours." : "原题答对或订正后，48 小时再换条件测一次。")
+                : key === PACK_PROGRESS_KEY
                   ? (isEn ? "Submit to unlock a variant and schedule a retest on this browser in 48 hours." : "提交后可练变式，48 小时后回到这个浏览器复测。")
                   : (isEn ? "Submit to unlock a variant. Your retest will be in Review in 48 hours." : "提交后可练变式。48 小时后登录同一账号，在复习页复测。")}
               </p>}
 
               {item.freeProof && !selfCheck && <button type="button" disabled={isBusy}
-                className="min-h-10 text-sm text-studio-pine underline underline-offset-2"
+                className="min-h-11 text-sm text-studio-pine underline underline-offset-2"
                 onClick={() => {
                   if (!guided) return void openGuide(item);
                   setErrorById(prev => ({ ...prev, [item.id]: "" }));
@@ -631,8 +794,8 @@ function PackView({
               </div>}
               {(!item.freeProof || guided || selfCheck) && <>
               {item.interactionKind === "mcq" && item.options ? (
-                <div role="radiogroup" aria-label={`${item.label} ${isEn ? "Options" : "选项"}`} className="grid gap-1.5 sm:grid-cols-2">
-                  {item.options.map((opt) => {
+                <div role="radiogroup" aria-label={isEn ? "Options" : "选项"} className="grid gap-2">
+                  {item.options.map((opt, i, options) => {
                     const selected = val === opt.id;
                     return (
                       <button
@@ -640,21 +803,31 @@ function PackView({
                         type="button"
                         role="radio"
                         aria-checked={selected}
-                        onClick={() => setAnswers((prev) => ({ ...prev, [item.id]: opt.id }))}
-                        className={`min-h-10 rounded-md border px-3 py-2 text-left text-xs transition-colors ${
+                        disabled={isBusy}
+                        tabIndex={selected || (!val && i === 0) ? 0 : -1}
+                        onKeyDown={event => {
+                          const offset = ["ArrowDown", "ArrowRight"].includes(event.key) ? 1 : ["ArrowUp", "ArrowLeft"].includes(event.key) ? -1 : 0;
+                          if (!offset) return;
+                          event.preventDefault();
+                          const next = (i + options.length + offset) % options.length;
+                          edit(options[next]!.id);
+                          event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next]?.focus();
+                        }}
+                        onClick={() => edit(opt.id)}
+                        className={`flex min-h-12 items-baseline gap-2.5 rounded-ctl border px-3 py-2.5 text-left text-base transition-colors motion-reduce:transition-none ${
                           selected
                             ? "border-studio-pine bg-studio-pine-soft font-medium text-text"
                             : "border-line bg-studio-float text-text-2 hover:text-text"
                         }`}
                       >
-                        <span className="font-mono font-semibold">{opt.id}.</span> {opt.text}
+                        <span className="font-mono font-semibold">{opt.id}.</span> <MathProse className="min-w-0" text={opt.text} />
                       </button>
                     );
                   })}
                 </div>
               ) : fields ? (
                 <fieldset disabled={isBusy} className="min-w-0 space-y-2">
-                  <legend className="text-xs text-text-2">
+                  <legend className="text-sm text-text-2">
                     {motion ? (isEn ? "Use exact values or fractions." : "请填精确值，可用分数。")
                       : isEn ? "Only the requested fields are checked." : item.reasonZh}
                     {fields.some(f => f.example?.startsWith("[")) && (isEn
@@ -666,21 +839,15 @@ function PackView({
                       const wrong = grade?.mismatched?.includes(i);
                       const control = {
                         value: parts[i] ?? "", "aria-invalid": !!wrong,
-                        className: "mt-1 min-h-10 w-full rounded-md border bg-studio-float px-2 text-sm text-text " +
+                        className: "mt-1 min-h-11 w-full rounded-ctl border bg-studio-float px-2.5 text-base text-text " +
                           (wrong ? "border-vermilion" : "border-line"),
                         onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => {
-                          const value = motion ? e.target.value.replace(/[;；]/g, "") : e.target.value;
-                          setAnswers(prev => {
-                            const before = (prev[item.id] ?? "").split(separator);
-                            return { ...prev, [item.id]: fields.map((_, j) => j === i ? value : before[j] ?? "").join(separator) };
-                          });
-                          if (item.fields && grade) {
-                            if (grade.assisted || grade.revealedSpoiler) setAssistedMap(prev => ({ ...prev, [item.id]: true }));
-                            // Keep the checked answer for other tabs, but never mark different field values as checked.
-                          }
+                          const value = separator === ";" ? e.target.value.replace(/[;；]/g, "") : e.target.value;
+                          edit(fields.map((_, j) => j === i ? value : parts[j] ?? "").join(separator));
+                          if (item.fields && grade?.revealedSpoiler) setAssistedMap(prev => ({ ...prev, [item.id]: true }));
                         },
                       };
-                      return <label key={label} className="min-w-0 text-xs text-text-2">
+                      return <label key={label} className="min-w-0 text-sm text-text-2">
                         {label}{wrong && <span className="ml-1 text-vermilion">{isEn ? "Check" : "待检查"}</span>}
                         {choices ? <select {...control}>
                           <option value="">{isEn ? "Select" : "请选择"}</option>
@@ -694,45 +861,58 @@ function PackView({
                 <textarea
                   rows={3}
                   value={val}
-                  onChange={(e) => setAnswers((prev) => ({ ...prev, [item.id]: e.target.value }))}
+                  aria-label={isEn ? "Your reasoning" : "我的思路"} disabled={isBusy}
+                  onChange={(e) => edit(e.target.value)}
                   placeholder={isEn ? "Write down your key steps and assumptions." : "写下你的关键步骤和定理前提。"}
-                  className="w-full rounded-md border border-line bg-studio-float p-2.5 text-xs text-text focus:border-studio-pine focus:outline-none"
+                  className="w-full rounded-ctl border border-line bg-studio-float p-3 text-base text-text focus:border-studio-pine"
                 />
               ) : (
                 <input
                   type="text"
                   value={val}
-                  onChange={(e) => setAnswers((prev) => ({ ...prev, [item.id]: e.target.value }))}
-                  placeholder={isEn ? "Enter an expression or value" : "输入你的最终表达式或数值（如 -2/5 或 0x00402）"}
-                  className="min-h-10 w-full rounded-md border border-line bg-studio-float px-3 font-mono text-xs text-text focus:border-studio-pine focus:outline-none"
+                  aria-label={isEn ? "Your answer" : "我的答案"} disabled={isBusy}
+                  onChange={e => edit(e.target.value)}
+                  onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing) void handleSubmit(item); }}
+                  placeholder={isEn ? "Enter an expression or value" : "输入表达式或数值，如 -2/5"}
+                  className="min-h-12 w-full rounded-ctl border border-line bg-studio-float px-3 font-mono text-base text-text focus:border-studio-pine"
                 />
               )}
 
+              {changed && key !== PACK_PROGRESS_KEY && !previous && <label className="flex min-h-11 items-center gap-2 text-sm">
+                <input type="checkbox" checked={confirmed === variant} disabled={isBusy}
+                  onChange={e => setConfirmed(e.target.checked ? variant : undefined)} />
+                {isEn ? "I have not seen this question before. Leave unchecked for practice." : "我以前没见过这道题。不勾选只记练习。"}
+              </label>}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 {item.capability !== "unverified_refused" ? (
-                  <label className="inline-flex items-center gap-1.5 text-xs text-text-2">
+                  <label className="inline-flex min-h-11 items-center gap-2 text-sm text-text-2">
                     <input
                       type="checkbox"
-                      checked={!!item.freeProof || assistedRetest || Boolean(grade?.assisted || assistedMap[item.id])}
-                      disabled={!!item.freeProof || isBusy || assistedRetest || grade?.assisted}
-                      onChange={(e) => setAssistedMap((prev) => ({ ...prev, [item.id]: e.target.checked }))}
+                      checked={!!item.freeProof || assistedRetest || assistedOriginal || Boolean(grade?.assisted || assistedMap[item.id])}
+                      disabled={!!item.freeProof || isBusy || assistedOriginal || assistedRetest || grade?.assisted}
+                      onChange={(e) => setAssistedMap(prev => ({ ...prev, [item.id]: e.target.checked }))}
                     />
                     {isEn ? "I used a hint" : "本次用过提示"}
                   </label>
                 ) : (
-                  !writeProof && <span className="text-[11px] text-text-3">{isEn ? (item.variantStatus === "conflict" ? "Check the answer key and numbering." : "This question needs a manual check.") : item.reasonZh}</span>
+                  !writeProof && <span className="max-w-prose text-sm leading-6 text-text-2">{item.variantStatus === "conflict"                     ? (isEn ? "Check the answer key and numbering." : "请核对原题和答案的题号。")                     : (isEn ? "This question needs a manual check." : "这道题需要自己核对，不会自动判分。")}</span>
                 )}
                 {(!writeProof || !selfCheck || item.hasSealedSpoiler) && <button
                   type="button"
                   disabled={isBusy || (!!writeProof && selfCheck && !val.trim())}
                   onClick={() => void handleSubmit(item)}
-                  className="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-studio-pine px-3.5 text-xs font-semibold text-studio-on-pine hover:opacity-90 disabled:opacity-45"
+                  className="inline-flex min-h-11 items-center gap-1.5 rounded-ctl bg-studio-pine px-5 text-sm font-semibold text-studio-on-pine hover:opacity-90 disabled:opacity-45"
                 >
                   {isBusy ? (isEn ? "Checking…" : "检查中…") : submitLabel}
                 </button>}
               </div>
 
-              {err && <p role="alert" className="text-xs text-vermilion">{err}</p>}
+              {err && <p role="alert" className="scroll-mb-16 text-sm text-vermilion">{err}</p>}
+              {!variant && changedAnswer && previous?.checkedAnswer && <p role="status" className="text-sm text-text-2">
+                {isEn ? "Draft not checked. The last result was for “" : "当前草稿还没检查。上次提交的是「"}
+                {checkedOption ? `${checkedOption.id}. ${checkedOption.text}` : previous.checkedAnswer}
+                {isEn ? "”." : "」。"}
+              </p>}
               {previous?.retrying && <p className="text-xs text-text-2">
                 {isEn ? "Same question, answer hidden. Try the steps again from scratch."
                   : "还是刚才那道题，答案已遮住。试着从头推一遍。"}
@@ -741,8 +921,9 @@ function PackView({
               {grade && (
                 <div
                   role="status"
+                  data-reply={step === undefined ? "" : undefined}
                   data-testid={`compiled-grade-${item.id}`}
-                  className="space-y-1.5 border-l-2 border-line-strong bg-studio-well px-3 py-2 text-xs"
+                  className="scroll-mb-16 space-y-2 border-l-2 border-line-strong bg-studio-well px-3 py-3 text-sm leading-6"
                 >
                   {typeof grade.checkedAnswer === "string" && grade.checkedAnswer !== val.trim() && (
                     <p className="break-words text-warn">
@@ -763,40 +944,107 @@ function PackView({
                       ? (isEn ? "Check the question number and answer in your handout." : "请核对讲义中的题号和答案，这道题先由你自查。")
                       : assistedRetest && grade.correct
                         ? (isEn ? "Correct with a hint. This retest stays on your list." : "看过提示后答对了。这道题会保留在复测列表里。")
-                        : isEn ? englishFeedback(grade) : grade.feedbackZh}
+                        : isEn ? englishFeedback(grade) : variant || selfCheck ? grade.feedbackZh
+                        : grade.correct ? grade.assisted ? "答对了。这次用过帮助，只记为练习。" : "答对了，已记为本次练习。"
+                          : grade.revealedSpoiler ? "看过解答后，可以收起来再写一遍。" : "这次还没答对，可以修改后再交。"}
                   </p>
+                  {grade.firstResult && <p>{firstLabels[grade.firstResult][isEn ? 1 : 0]}</p>}
                   {grade.mismatched?.length ? <p role="status">{isEn ? "Check " : "再检查一下"}
                     {grade.mismatched.map(i => fields?.[i]?.label).join(isEn ? ", " : "、")}</p> : null}
-                  {hints && grade.masteryOutcome === "retry" && !grade.revealedSpoiler && <>
-                    {grade.hintStep !== undefined && <p>{hints[grade.hintStep][isEn ? 1 : 0]}</p>}
-                    <button type="button" className="min-h-9 font-medium text-studio-pine underline underline-offset-2" disabled={isBusy}
+                  {variant && hints && grade.masteryOutcome === "retry" && !grade.revealedSpoiler && <>
+                    {grade.hintStep !== undefined && <p>{hints[grade.hintStep]?.[isEn ? 1 : 0]}</p>}
+                    <button type="button" className="min-h-11 font-medium text-studio-pine underline underline-offset-2" disabled={isBusy}
                       onClick={() => setGrades(prev => ({ ...prev, [item.id]: { ...grade, assisted: true, hintStep: grade.hintStep === 0 ? 1 : 0 } }))}>
                       {grade.hintStep === undefined ? (isEn ? "One hint" : "只提示一步") : (isEn ? "Explain differently" : "换个讲法")}
                     </button>
                   </>}
-                  {grade.revealedSpoiler ? (
-                    <p className="whitespace-pre-wrap border-t border-line-hair pt-1.5 font-mono text-[11px] text-text-2">
+                  {showReference ? (<>
+                    <div className="whitespace-pre-wrap border-t border-line-hair pt-2 text-text">
                       {item.variantStatus === "conflict" ? (isEn ? "Original text · " : "讲义原文 · ")
-                        : (isEn ? "Reference answer · " : "参考答案 · ")}{grade.revealedSpoiler}
-                    </p>
-                  ) : grade.masteryOutcome === "retry" && item.hasSealedSpoiler ? (
+                        : (isEn ? "Reference answer · " : "参考答案 · ")}<MathProse text={grade.revealedSpoiler!} />
+                    </div>
+                    {(motion || item.practiceFocus === "form") && <details open={isEn}>
+                      <summary className="min-h-11 cursor-pointer py-2.5 font-medium text-studio-pine">
+                        {isEn ? "Write the reasoning in English" : "英文卷面怎么写"}
+                      </summary>
+                      <p lang="en" className="text-base leading-7">{motion
+                        ? "I split the interval only where the velocity changes sign. The distance is the sum of the absolute displacements. Dividing the net displacement by the elapsed time gives average velocity. Dividing the distance by the same time gives average speed."
+                        : "For q = ax² + bxy + cy², the two off-diagonal entries are both b/2. Since a is positive, the sign of ac − (b/2)² determines whether the form is positive definite, positive semidefinite with a nonzero null vector, or indefinite."}
+                      </p>
+                    </details>}
+                  </>) : variant && grade.masteryOutcome === "retry" && item.hasSealedSpoiler ? (
                     <div className="border-t border-line-hair pt-1.5">
                       <button
                         type="button"
                         disabled={isBusy}
                         onClick={() => void handleSubmit(item, true)}
-                        className="text-[11px] font-medium text-text-2 underline underline-offset-2 hover:text-text"
+                        className="min-h-11 text-sm font-medium text-text-2 underline underline-offset-2 hover:text-text"
                       >
                         {isEn ? "Show the answer and mark as assisted" : "查看参考解析，记为受助"}
                       </button>
                     </div>
                   ) : null}
                   {assistedRetest && <button type="button" disabled={isBusy} onClick={() => retryRetest(item.id, grade)}
-                    className="min-h-9 font-semibold text-studio-pine underline underline-offset-2">
+                    className="min-h-11 font-semibold text-studio-pine underline underline-offset-2">
                     {isEn ? "Hide answer and retry" : "遮住答案，重新练习"}
                   </button>}
                 </div>
               )}
+              {!variant && !item.freeProof && <>
+                {step !== undefined && hints && <p data-reply="" className="scroll-mb-16 border-l-2 border-studio-pine pl-3 text-base leading-7" role="status">
+                  {hints[step]?.[isEn ? 1 : 0]}
+                </p>}
+                <div className="flex flex-wrap items-center gap-x-4 border-t border-line-hair text-sm font-medium text-studio-pine">
+                  {hints && !grade?.revealedSpoiler && (step === undefined || hints.length > 1) &&
+                    <button type="button" className="min-h-11" disabled={isBusy}
+                      onClick={() => {
+                        setAssistedMap(prev => ({ ...prev, [item.id]: "hint" }));
+                        setErrorById(prev => ({ ...prev, [item.id]: "" }));
+                        setHint({ id: item.id, step: step === 0 ? 1 : 0 });
+                        showFeedback(item.id);
+                      }}>
+                      {step === undefined ? (isEn ? "One hint" : "只提示一步") : (isEn ? "Explain differently" : "换个讲法")}
+                    </button>}
+                  {step !== undefined && <button type="button" className="min-h-11" onClick={() => setHint(undefined)}>
+                    {isEn ? "Hide hint" : "收起提示"}
+                  </button>}
+                  {grade?.revealedSpoiler ? <button type="button" className="min-h-11" onClick={e => {
+                    setShown(prev => ({ ...prev, [item.id]: !showReference }));
+                    if (!showReference) showFeedback(item.id);
+                    if (showReference) e.currentTarget.closest("article")?.querySelector<HTMLElement>(
+                      'input[type="text"],textarea,[role="radio"][tabindex="0"],select')?.focus();
+                  }}>{showReference ? (isEn ? "Hide answer and write" : "收起解答，自己写") : (isEn ? "Review answer" : "展开参考解答")}</button>
+                    : !selfCheck && item.hasSealedSpoiler && <button type="button" disabled={isBusy}
+                      className="min-h-11 text-text-2 underline underline-offset-4" onClick={() => void handleSubmit(item, true)}>
+                      {isEn ? "Show the answer and mark as assisted" : "看解答，记为受助"}
+                    </button>}
+                </div>
+                {!selfCheck && <details className="text-sm text-text-2">
+                  <summary className="min-h-11 cursor-pointer py-3">{isEn ? "My reasoning" : "写下关键判断"}
+                    {answers[item.id + "-note"]?.trim() ? (isEn ? " · Draft" : " · 有草稿") : (isEn ? " · Not graded" : " · 不参与判分")}</summary>
+                  <textarea rows={2} maxLength={1000} value={answers[item.id + "-note"] ?? ""}
+                    aria-label={isEn ? "My reasoning" : "我的关键判断"}
+                    placeholder={isEn ? "Which condition changed your next step?" : "哪个条件决定了下一步？也可以写英文卷面句。"}
+                    onChange={e => setAnswers(prev => ({ ...prev, [item.id + "-note"]: e.target.value }))}
+                    className="w-full rounded-ctl border border-line bg-studio-panel p-3 text-base text-text" />
+                  <p>{isEn ? "Saved in this browser. Checking an answer doesn't send this note." : "草稿保存在当前浏览器，检查答案时不会发送。"}</p>
+                </details>}
+                {key !== PACK_PROGRESS_KEY && <button type="button" disabled={isBusy || unsaved}
+                  className="min-h-11 text-sm font-medium text-studio-pine underline underline-offset-4" onClick={() => {
+                    if (key !== progressKey()) return;
+                    const note = answers[item.id + "-note"]?.trim();
+                    const text = [
+                      isEn ? "Please explain the key step, then show the full working." : "请用中文解释关键判断，再完整推导。英文题请在最后给出能写在卷面上的英文步骤。",
+                      item.prompt,
+                      instructions && (isEn ? "Exam instructions · " : "考场要求 · ") + instructions,
+                      val.trim() && (isEn ? "My answer · " : "我的作答 · ") + val,
+                      note && (isEn ? "My reasoning · " : "我的思路 · ") + note,
+                    ].filter(Boolean).join("\n\n");
+                    if (!openAgentDraft({ text })) setErrorById(prev => ({ ...prev, [item.id]: isEn ? "Could not save the draft. Please copy it first." : INTAKE_STORAGE_ERROR }));
+                  }}>
+                  {isEn ? "Draft a question with my work" : "把题目和思路带到助手草稿"}
+                </button>}
+              </>}
               {validPlan(grade?.variantPlan) && <VariantButtons packId={pack.packId} vaultToken={vaultToken} itemId={item.id}
                 plan={grade.variantPlan} isEn={isEn} onOpen={setVariant}
                 retest={retestState(grades[item.id + "-retest"], assistedMap[item.id + "-retest"])} />}
@@ -805,6 +1053,24 @@ function PackView({
           );
         })}
       </div>
+      {multi && corrections > 0 && <div className="flex flex-wrap items-center justify-between gap-x-2 text-sm">
+        <span className="text-text-2">{isEn ? "To correct" : "待订正"} · {corrections}</span>
+        {(retry >= 0 || showAll) && <button type="button" className="min-h-11 font-medium text-studio-pine" onClick={() => moveTo(retry >= 0 ? retry : cursor)}>
+          {isEn ? "Go to a correction" : "去订正"}
+        </button>}
+      </div>}
+      {multi && !showAll && <nav aria-label={isEn ? "Questions" : "练习题导航"} className="flex items-center justify-between gap-2 border-t border-line pt-2 text-sm text-studio-pine">
+        <button type="button" disabled={cursor === 0} className="inline-flex min-h-11 items-center gap-1 disabled:opacity-40" onClick={() => moveTo(cursor - 1)}>
+          <ChevronLeft size={17} /> {isEn ? "Previous" : "上一题"}
+        </button>
+        <span className="tabular-nums text-text-2">{cursor + 1} / {items.length}</span>
+        {cursor + 1 < items.length ? <button type="button" className="inline-flex min-h-11 items-center gap-1 font-medium" onClick={() => moveTo(cursor + 1)}>
+          {isEn ? "Next" : "下一题"} <ChevronRight size={17} />
+        </button> : <button type="button" className="min-h-11 font-medium" onClick={() => {
+          if (pending >= 0 && pending !== cursor) moveTo(pending);
+          else { setShowAll(true); heading.current?.scrollIntoView?.({ block: "start" }); }
+        }}>{pending >= 0 && pending !== cursor ? (isEn ? "Revisit Q" : "回到第 ") + (pending + 1) + (isEn ? "" : " 题") : (isEn ? "Review all" : "回看整卷")}</button>}
+      </nav>}
     </section>
   );
 }

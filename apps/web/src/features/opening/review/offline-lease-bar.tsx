@@ -338,7 +338,7 @@ export function OfflineLeaseBar({ onSynced }: { onSynced: (settledCardIds: reado
                                     : t.syncFailed;
   const displayStatus = writesLockedOut ? t.locksUnavailable : status;
   const formattedExpiry = lease ? new Date(lease.expiresAtMs).toLocaleString(openingIntlLocale(locale)) : "";
-  return <section aria-label={copy.terms.downloadForReview} className="rounded-card border border-line bg-surface px-4 py-3">
+  return <section aria-label={copy.terms.downloadForReview} className="rounded-card border border-line bg-surface px-4 py-3 [&_button]:min-h-11">
     <div className="flex flex-wrap items-center justify-between gap-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm tabular-nums text-text-2">
         <span className="inline-flex items-center gap-1.5"><NetworkIcon size={16} aria-hidden="true" />{online === null ? t.checkingNetwork : online ? t.online : t.offline}</span>

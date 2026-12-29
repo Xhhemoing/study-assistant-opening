@@ -16,7 +16,7 @@ import {
   type MaterialCoverageItem,
 } from "./adaptive-template-engine";
 import { normalizeCaseAwareMathTarget } from "./study-packs/engine";
-import { matchExamExercise, selectExamVariants, type ExamVariant } from "./exam-pack-variants";
+import { classifyForm, formVariants, matchExamExercise, selectExamVariants, type ExamVariant } from "./exam-pack-variants";
 import { evaluateMathExpression, hasAmbiguousNumberJoin, isReadableMathTarget } from "./math1-exam-verifier";
 import { structuredExamAnswer, type ExamField } from "./exam-pack-structured";
 
@@ -48,7 +48,8 @@ export type PublicCompiledExamItem = Readonly<{
   engineLabelZh: string;
   reasonZh: string;
   variantStatus?: "ready" | "conflict" | "limited";
-  practiceFocus?: "motion" | "cramer" | "volume" | "rowOps";
+  practiceFocus?: "motion" | "cramer" | "volume" | "rowOps" | "form";
+  changedCondition?: true;
 }>;
 
 export type SealedSpoilerEntry = Readonly<{
@@ -60,6 +61,9 @@ export type SealedSpoilerEntry = Readonly<{
   choiceOption: "A" | "B" | "C" | "D" | null;
   acceptedExprs: readonly string[];
   variants?: readonly [ExamVariant, ExamVariant];
+  check?: ExamVariant["check"];
+  transferKey?: string;
+  explanation?: string;
   numericTarget?: "value" | "x";
   practiceFocus?: PublicCompiledExamItem["practiceFocus"];
 }>;
@@ -84,10 +88,11 @@ const EXPLICIT_TAIL_ANSWER_KEY_RE =
   /(?:^|\n)\s*(?:#{1,4}\s*)?(?:参考答案(?:及解析)?|标准答案|Answer\s+Key|Answers?\s+and\s+Solutions?)\s*[:：]?\s*(?:\n|$)([\s\S]*)$/i;
 const SOLUTIONS_SECTION_HEADER_RE =
   /(?:^|\n)\s*(?:#{1,4}\s*)?(?:Solutions?|解答|解析)\s*[:：]?\s*(?:\n|$)/gi;
+const MAX_FREE_TEXT_QUESTIONS = 12;
 const PROBLEM_SPLIT_RE =
-  /(?:^|\n)\s*(?=(?:#{1,4}\s*)?(?:\*{1,2})?(?:(?:Problem|Question|Exercise|Example)\s*\d+|Q\d+\s*[:.、．)）]|第[一二三四五六七八九十百\d]+[题道]|例(?:题)?\s*\d+|练习\s*\d+|\d+\s*[.、．)）](?!\d)|【\d+】))/gi;
+  /(?:^|\n)\s*((?:#{1,4}\s*)?(?:\*{1,2})?(?:(?:Problem|Question|Exercise|Example)\s*\d+|Q\d+\s*[:.、．)）]|题\s*\d+\s*[:：]|第[一二三四五六七八九十百\d]+[题道]|例(?:题)?\s*\d+|练习\s*\d+|\d+\s*[.、．)）](?!\d)|【\d+】))/gi;
 const SUBSEQUENT_NAMED_PROBLEM_RE =
-  /(?:^|\n)\s*(?:#{1,4}\s*)?(?:\*{1,2})?(?:(?:Problem|Question|Exercise|Example)\s*\d+|Q\d+\s*[:.、．)）]|第[一二三四五六七八九十百\d]+[题道]|例(?:题)?\s*\d+|练习\s*\d+|【\d+】)/i;
+  /(?:^|\n)\s*(?:#{1,4}\s*)?(?:\*{1,2})?(?:(?:Problem|Question|Exercise|Example)\s*\d+|Q\d+\s*[:.、．)）]|题\s*\d+\s*[:：]|第[一二三四五六七八九十百\d]+[题道]|例(?:题)?\s*\d+|练习\s*\d+|【\d+】)/i;
 const BLOCK_SPOILER_RE =
   /(?:(?:^(?!解方程)|\n)\s*\*{0,2}(?:【?(?:参考|标准)?(?:答案|解析|解答|详解|证明(?:过程)?)】?|(?:Official\s+|Reference\s+|Model\s+)?(?:Answer|Solution|Proof(?:\s*Sketch)?)|解|证)\*{0,2}\s*[:：.]?\*{0,2}\s*(?=\S|\n)|【(?:参考|标准)?(?:答案|解析|解答|详解|Answer|Solution)】\s*[:：]?\s*)([\s\S]*)$/i;
 const INLINE_SPOILER_HEAD_RE =
@@ -220,7 +225,7 @@ function parseChineseOrArabicPositiveInt(token: string): number | null {
 
 function extractExplicitProblemNumber(rawBlock: string): number | null {
   const head = rawBlock.replace(/^\s*(?:#{1,4}\s*)?(?:\*{1,2})?\s*/, "");
-  const named = /^(?:Problem|Question|Exercise|Example|Q|例(?:题)?|练习)\s*(\d+)\b/i.exec(head);
+  const named = /^(?:Problem|Question|Exercise|Example|Q|例(?:题)?|练习|题(?=\s*\d+\s*[:：]))\s*(\d+)\b/i.exec(head);
   if (named) return Number(named[1]);
   const bracket = /^【(\d+)】/.exec(head);
   if (bracket) return Number(bracket[1]);
@@ -395,6 +400,18 @@ function extractAcceptedTargets(parts: readonly TaggedSpoilerPart[]): {
   return { choiceOption, acceptedExprs: [...exprs] };
 }
 
+function mentionsSemaphore(prompt: string): boolean {
+  if (/信号量|PV\s*操作|\bsemaphores?\b/i.test(prompt)) return true;
+  // A lone P(A) or v(t) can be probability or velocity. Look for paired operations.
+  const operations = new Map<string, string>();
+  for (const [, op, name] of prompt.matchAll(/\b([PV])\s*\(\s*([A-Za-z_]\w*)\s*\)/g)) {
+    const previous = operations.get(name!);
+    if (previous && previous !== op) return true;
+    operations.set(name!, op!);
+  }
+  return false;
+}
+
 function detectOracleFamily(
   prompt: string,
   matchedAtomIds: readonly string[],
@@ -408,7 +425,7 @@ function detectOracleFamily(
   if (/单链表|双链表|链表.*删除|链表.*指针|head\s*->|unlink/i.test(prompt)) {
     return { subject: "cs408", family: "list_unlink" };
   }
-  if (/信号量|PV\s*操作|P\(|V\(|semaphore/i.test(prompt)) {
+  if (mentionsSemaphore(prompt)) {
     return { subject: "cs408", family: "pv" };
   }
   if (/洛必达|l['’]?h[oô]pital|lim\b|极限/i.test(prompt)) {
@@ -491,15 +508,28 @@ export function compileArbitraryExamPack(input: {
     }
   }
 
-  // The free-text splitter handles at most 12 blocks. A table already has explicit rows.
-  const splitIndices = [...bodyWithoutTail.matchAll(PROBLEM_SPLIT_RE)].map((m) => m.index ?? 0);
+  // A successful preview must account for every detected question. Tables have explicit rows.
+  const headers = [...bodyWithoutTail.matchAll(PROBLEM_SPLIT_RE)];
+  // Never discard a condition before question 1 or copy an answer section to every question.
+  const prefix = headers.length ? bodyWithoutTail.slice(0, headers[0]!.index).trim() : "";
+  if (/(?:答案|解析|解答|(?:^|\s)解[:：]|【解】|\b(?:solutions?|answers?(?!\s+the\s+following))\b|\bkey\s*:)/i.test(prefix)) {
+    throw new ExamTableError("题号前可能含答案，请把答案移到题末再导入。 Move answers below the numbered questions.");
+  }
+  const common = /^(?:review exercises?|exercises?|期末试卷|试题)$/i.test(prefix) ? "" : prefix;
+  if (headers.length > MAX_FREE_TEXT_QUESTIONS) {
+    throw new ExamTableError(
+      `识别到 ${headers.length} 个题号。请分段导入，每次最多 ${MAX_FREE_TEXT_QUESTIONS} 题。`
+      + ` Found ${headers.length} question markers. Import up to ${MAX_FREE_TEXT_QUESTIONS} questions at a time.`,
+    );
+  }
   const rawBlocks: string[] = table?.map(row => row.prompt) ?? [];
-  if (splitIndices.length > 0) {
-    for (let i = 0; i < Math.min(12, splitIndices.length); i += 1) {
-      const start = splitIndices[i]!;
-      const end = i + 1 < splitIndices.length ? splitIndices[i + 1]! : bodyWithoutTail.length;
-      const chunk = bodyWithoutTail.slice(start, end).trim();
-      if (chunk.length >= 6) rawBlocks.push(chunk);
+  if (headers.length > 0) {
+    for (const [i, header] of headers.entries()) {
+      const chunk = bodyWithoutTail.slice(header.index, headers[i + 1]?.index).trim();
+      if (chunk === header[1]) {
+        throw new ExamTableError(`第 ${i + 1} 处题号后缺少题面。Check the text after question marker ${i + 1}.`);
+      }
+      rawBlocks.push(chunk);
     }
   } else if (bodyWithoutTail.length > 0) {
     rawBlocks.push(bodyWithoutTail);
@@ -517,6 +547,7 @@ export function compileArbitraryExamPack(input: {
   const items: PublicCompiledExamItem[] = [];
   const sealedVault: Record<string, SealedSpoilerEntry> = {};
   const matched = new Map<string, NonNullable<ReturnType<typeof matchExamExercise>>>();
+  const forms = new Map<string, NonNullable<ReturnType<typeof classifyForm>>>();
 
   for (let i = 0; i < rawBlocks.length; i += 1) {
     const id = `exam-${i + 1}`;
@@ -587,7 +618,7 @@ export function compileArbitraryExamPack(input: {
       working = stemPart + working.slice(parsedMcq.firstOptionIndex);
     }
 
-    const cleanPrompt = working.replace(/\s+/g, " ").trim();
+    const cleanPrompt = (common ? common + "\n" + working : working).replace(/\s+/g, " ").trim();
     const firstLine = working.split("\n")[0]?.trim() || `第 ${i + 1} 题`;
     const label = firstLine.slice(0, 42);
     const row = table?.[i];
@@ -608,13 +639,21 @@ export function compileArbitraryExamPack(input: {
     const freeProof = !options && !!cleanPrompt && (input.asProof || PROOF_RE.test(cleanPrompt));
     const isOpenProof = freeProof || (!options && isOpenEnded(cleanPrompt));
     const targets = extracted.acceptedExprs;
-    const stem = parsedMcq ? working.slice(0, parsedMcq.firstOptionIndex).trim() : cleanPrompt;
+    const stem = parsedMcq && !common ? working.slice(0, parsedMcq.firstOptionIndex).trim() : cleanPrompt;
+    const form = !isOpenProof && classifyForm(stem);
+    if (form) forms.set(id, form);
     const candidate = isOpenProof || (choiceOption && !options) ? null : matchExamExercise(stem, [
       ...targets, ...(tailEntry && localHasVerifiableTarget ? [tailEntry] : []),
     ]);
     // A scalar derivation only resolves a choice if every option is numeric and exactly one matches.
     const exercise = !options || candidate?.hint === "volume" || candidate?.hint === "rowOps" ? candidate : null;
     let choiceConflict = false;
+    if (options && form) {
+      const hits = options.filter(o => o.text.replace(/[.]$/, "") === form.label);
+      choiceConflict = hits.length !== 1 || !!(choiceOption && choiceOption !== hits[0]?.id)
+        || !!targets.length || isDuplicateExplicit || tailConflict || (!!key && !choiceOption);
+      if (!choiceConflict) choiceOption = hits[0]!.id;
+    }
     if (options && exercise) {
       const values = options.map(o => !hasAmbiguousNumberJoin(o.text) && /^-?\d+(?:\/[1-9]\d*)?$/.test(o.text.replace(/−/g, "-"))
         ? evaluateMathExpression(o.text) : null);
@@ -631,7 +670,7 @@ export function compileArbitraryExamPack(input: {
     })();
     const conflictingSource = !row && (multipleChoices || tailConflict || disagrees || new Set(keyChoices).size > 1 ||
       Boolean(options && choiceOption && !options.some(o => o.id === choiceOption)));
-    const conflict = conflictingSource || Boolean(row && (taggedParts.length || (stemChoice && stemChoice !== extracted.choiceOption))) ||
+    const conflict = conflictingSource || choiceConflict || Boolean(row && (taggedParts.length || (stemChoice && stemChoice !== extracted.choiceOption))) ||
       exercise && (choiceConflict || exercise.conflict || (Boolean(row ? key : rawSpoiler) && !targets.length && !extracted.choiceOption) ||
       isDuplicateExplicit || (tailKeyIndex !== null && ambiguousTailIndices.has(tailKeyIndex)));
     if (exercise) matched.set(id, exercise);
@@ -690,6 +729,7 @@ export function compileArbitraryExamPack(input: {
     if (hasSealedSpoiler || freeProof) {
       sealedVault[id] = {
         rawSpoiler: rawSpoiler || acceptedExprs[0] || "", choiceOption, acceptedExprs, capability,
+        ...(!conflict && { explanation: form ? form.explanation : exercise?.explanation }),
         ...(structured ? { structuredPrompt: cleanPrompt } : {}),
         ...(freeProof && !structured ? { proofPrompt: cleanPrompt } : {}),
         ...(exercise && !conflict ? { numericTarget: exercise.family === "linear" || exercise.family === "cramer" ? "x" : "value" } : {}),
@@ -719,12 +759,19 @@ export function compileArbitraryExamPack(input: {
 
   // Reserve all source results before allocating pairs, including later questions in the handout.
   const used = new Set([...matched.values()].map(m => m.family + m.answer));
+  const usedForms = new Set([...forms.values()].map(f => f.id));
   items.forEach((item, i) => {
     const exercise = matched.get(item.id);
-    if (!exercise || item.variantStatus === "conflict") return;
-    const variants = selectExamVariants(exercise, used);
-    items[i] = { ...item, variantStatus: variants ? "ready" : "limited" };
-    if (variants) sealedVault[item.id] = { ...sealedVault[item.id]!, variants };
+    const form = forms.get(item.id);
+    const source = sealedVault[item.id];
+    if (!source || item.variantStatus === "conflict" || exercise?.family === "sharedMatrix") return;
+    const variants = exercise ? selectExamVariants(exercise, used)
+      : form && item.options && source.choiceOption ? formVariants(form.sign, usedForms) : undefined;
+    if (!exercise && !variants) return;
+    const focus = form ? { practiceFocus: "form" as const } : {};
+    items[i] = { ...item, ...focus, variantStatus: variants ? "ready" : "limited",
+      ...(variants?.[1].check ? { changedCondition: true as const } : {}) };
+    if (variants) sealedVault[item.id] = { ...source, ...focus, variants };
   });
   const sanitizedCombined = items.map((item) => item.prompt).join("\n");
   const baseAdaptation = classifyStudyMaterialTemplate({

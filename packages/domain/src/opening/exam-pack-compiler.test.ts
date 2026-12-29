@@ -2,6 +2,65 @@ import { describe, expect, it } from "vitest";
 import { checkExamFields, compileArbitraryExamPack, ExamTableError } from "./exam-pack-compiler";
 
 describe("compileArbitraryExamPack (Wave 3A universal exam-pack compiler)", () => {
+  it("carries shared givens to every short question without disclosing the key", () => {
+    const rawText = "已知 A=[1,0;0,2]，回答下列问题。\n1. 求秩\n2. 求迹\n3. 求行列式\n参考答案\n1. 2\n2. 3\n3. 2";
+    const { publicPack, sealedVault } = compileArbitraryExamPack({ rawText });
+    expect(publicPack.items.map(i => i.prompt)).toEqual(["1. 求秩", "2. 求迹", "3. 求行列式"]
+      .map(question => "已知 A=[1,0;0,2]，回答下列问题。 " + question));
+    expect(Object.values(sealedVault).map(v => v.acceptedExprs)).toEqual([["2"], ["3"], ["2"]]);
+    const noKey = rawText.split("参考答案")[0]!.replace("[1,0;0,2]", "[1,2;2,4]");
+    const other = compileArbitraryExamPack({ rawText: noKey });
+    expect(Object.values(other.sealedVault).map(v => v.acceptedExprs)).toEqual([["1"], ["5"], ["0"]]);
+    const stale = compileArbitraryExamPack({ rawText: rawText.replace("[1,0;0,2]", "[1,2;2,4]") });
+    expect(stale.publicPack.items.every(i => i.variantStatus === "conflict")).toBe(true);
+    expect(() => compileArbitraryExamPack({ rawText: "答案：private\n" + rawText })).toThrow();
+  });
+
+  it("reserves a change of direction and a different definiteness class for delayed work", () => {
+    const { publicPack, sealedVault } = compileArbitraryExamPack({ rawText: [
+      "Question\tAnswer",
+      "Classify q(x,y) = 4x² + 12xy + 9y² over the reals. A. Positive definite B. Negative definite C. Positive semidefinite but not positive definite D. Indefinite\tC",
+      "v(t) = (3t^2 - 6t) m/s, 0 ≤ t ≤ 3.5 s. Find distance traveled, average velocity and average speed.\t",
+    ].join("\n") });
+    const [q, m] = Object.values(sealedVault);
+    expect(q!.explanation).toContain("q(-3/2, 1) = 0");
+    expect(m!.explanation).toMatch(/s\(3\.5\)=49\/8 m[\s\S]*-4 m[\s\S]*113\/8 m/);
+    expect(q!.variants![0].answer).toMatch(/;0;PSD$/);
+    expect(q!.variants![1].answer).toMatch(/;(PD|IND)$/);
+    expect(m!.variants![1]).toMatchObject({ check: "turns", answer: expect.stringMatching(/;0$/) });
+    for (const entry of [q!, m!]) expect(JSON.stringify(publicPack)).not.toContain(entry.variants![1].prompt);
+  });
+
+  it("keeps printed labels and nonconsecutive answer keys when pairing form practice", () => {
+    const q = (b: number) => `Classify q(x,y) = 4x² + ${b}xy + 9y² over the reals. A. Indefinite B. Positive semidefinite but not positive definite`;
+    const { publicPack, sealedVault } = compileArbitraryExamPack({ rawText: `Question 3. ${q(12)}\n题7：${q(14)}\n参考答案\n3. B\n7. A` });
+    expect(publicPack.items.map(i => [i.prompt.split("Classify")[0], sealedVault[i.id]?.choiceOption, sealedVault[i.id]?.variants?.length]))
+      .toEqual([["Question 3. ", "B", 2], ["题7：", "A", 2]]);
+  });
+
+  it("does not serve another question on this handout as the unseen check", () => {
+    const prompt = "Classify q(x,y) = 4x² + 12xy + 9y² over the reals. A. Positive definite B. Indefinite C. Positive semidefinite but not positive definite";
+    const other = "Classify q(x,y) = x² + 4xy + 2y² over the reals.";
+    const { sealedVault } = compileArbitraryExamPack({ rawText: "1. " + prompt + "\n2. " + other });
+    expect(sealedVault["exam-1"]!.variants![1].prompt).not.toBe(other);
+    for (const prefix of ["", "第3题："]) {
+      const stale = compileArbitraryExamPack({ rawText: prefix + prompt + "\nAnswer: B" });
+      expect(stale.publicPack.items[0]?.variantStatus).toBe("conflict");
+    }
+  });
+  it("works out an endpoint stop, a half-integer mixed coefficient and a negative mixed term", () => {
+    const form = (cross: string) => "Classify q(x,y) = 4x² " + cross + "xy + 9y² over the reals. A. Positive definite B. Indefinite C. Positive semidefinite but not positive definite";
+    const { sealedVault, publicPack } = compileArbitraryExamPack({ rawText: [
+      "1. v(t) = (6t² - 12t) m/s, 0 ≤ t ≤ 2 s. Find distance traveled, average velocity and average speed.",
+      "2. " + form("+ 13"), "3. " + form("- 12"),
+    ].join("\n") });
+    const [turn, odd, negative] = Object.values(sealedVault);
+    expect(turn!.acceptedExprs).toEqual(["8; -4; 4"]);
+    expect(turn!.explanation).toContain("s(2)=-8 m");
+    expect(odd!.explanation).toContain("q(-13/8, 1) = −25/16");
+    expect(negative!.explanation).toContain("q(3/2, 1) = 0");
+    expect(JSON.stringify(publicPack)).not.toContain("25/16");
+  });
   it.each([
     ["求矩阵的平方", "I₃，即 [1,0,0;0,1,0;0,0,1]", "diag(1,1,1)", "[1,0;0,1]"],
     ["参数的正定范围", "x>4", "4 < x", "x≥4"],
@@ -64,6 +123,15 @@ describe("compileArbitraryExamPack (Wave 3A universal exam-pack compiler)", () =
     for (const malformed of ["[[1,0;0,1]", "[1,0;0,1]/1+0", "[1,0;0,1]/0"]) {
       expect(checkExamFields("求矩阵的平方", "[1,0;0,1]", malformed)).toEqual([0]);
     }
+  });
+
+  it("keeps short numbered questions with their own keys and refuses a partial preview", () => {
+    const rawText = Array.from({ length: 12 }, (_, i) => `Question ${i + 1}. Solve x + 1 = ${i + 4}.`).join("\n");
+    expect(compileArbitraryExamPack({ rawText }).publicPack.items).toHaveLength(12);
+    expect(() => compileArbitraryExamPack({ rawText: rawText + "\n13. Solve x + 1 = 16." })).toThrow(ExamTableError);
+    expect(() => compileArbitraryExamPack({ rawText: "1. 求行列式\n2." })).toThrow(ExamTableError);
+    const pack = compileArbitraryExamPack({ rawText: "1. 求秩\n2. 求迹\n3. 求行列式\n参考答案\n1. 2\n2. 5\n3. 6" });
+    expect(pack.publicPack.items.map(q => pack.sealedVault[q.id]?.acceptedExprs)).toEqual([["2"], ["5"], ["6"]]);
   });
 
   it("keeps table columns private and uses row order across repeated chapter numbers", () => {
@@ -215,6 +283,13 @@ describe("compileArbitraryExamPack (Wave 3A universal exam-pack compiler)", () =
 
     const noAnswer = compileArbitraryExamPack({ rawText: "1. 求 lim_{x->0} sin(x)/x" });
     expect(noAnswer.publicPack.items[0]).toMatchObject({ capability: "unverified_refused", interactionKind: "self_check" });
+  });
+
+  it("distinguishes semaphore operations from velocity, probability and exponential notation", () => {
+    const family = (rawText: string) => compileArbitraryExamPack({ rawText }).publicPack.items[0]!.oracleFamily;
+    expect(["Find v(t) in m/s", "Find P(A) given B", "Evaluate exp(t)"].map(family)).toEqual([null, null, null]);
+    expect(family("Compare P(A) and V(B)")).toBeNull();
+    expect(["P1: P(S), P2: V(S)", "信号量 S=0，执行 P(S)"].map(family)).toEqual(["pv", "pv"]);
   });
 
   it("splits CS 408 paging + stack MCQ, scrubs filled choice blanks, and seals answers", () => {

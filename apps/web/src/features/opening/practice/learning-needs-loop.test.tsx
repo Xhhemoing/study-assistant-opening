@@ -31,6 +31,62 @@ afterEach(() => {
 });
 
 describe("learning-needs end-to-end loop integrity", () => {
+  it("keeps the selected question, rough work and hint status across reload without leaking solutions or stale marks", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const { publicPack, vaultToken } = compileAndSealExamPack({
+      rawText: "1. Classify q(x,y) = 4x² + 12xy + 9y² over the reals. A. Positive definite B. Negative definite C. Positive semidefinite but not positive definite D. Indefinite\n2. v(t) = (6t² - 12t) m/s, 0 ≤ t ≤ 4 s. Find distance traveled, average velocity and average speed.",
+    });
+    const send = vi.spyOn(globalThis, "fetch").mockImplementation(async (_, init) =>
+      Response.json({ result: gradeCompiledExamItem(JSON.parse(String(init?.body))) }));
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const render = (startAt?: number) => act(async () => root.render(
+      <Math1CompiledPackPanel pack={publicPack} vaultToken={vaultToken} startAt={startAt} onClose={() => {}} />));
+    const current = () => host.querySelector("article:not([hidden])")!;
+    const click = (text: string) => act(async () => {
+      Array.from(host.querySelectorAll("button")).find(b => !b.closest("[hidden]") && b.textContent?.trim() === text)!.click();
+    });
+    const edit = (input: HTMLInputElement | HTMLTextAreaElement, v: string) => act(() => {
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")!.set!.call(input, v);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    try {
+      await render(1);
+      expect(current().textContent).toContain("v(t)");
+      await click("只提示一步");
+      expect(current().textContent).toContain("变号");
+      await click("换个讲法");
+      expect(current().textContent).toContain("里程表");
+      expect(send).not.toHaveBeenCalled();
+      const note = () => current().querySelector("textarea")!;
+      edit(note(), "add the absolute displacements");
+      const fields = () => current().querySelectorAll<HTMLInputElement>("input[type=text]");
+      edit(fields()[0]!, "47"); edit(fields()[1]!, "8"); edit(fields()[2]!, "12");
+      await click("上一题");
+      expect(current().textContent?.match(/Negative definite/g)).toHaveLength(1);
+      await click("下一题");
+      await act(async () => root.render(null));
+      await render();
+      expect(fields()[0]!.value).toBe("47");
+      expect(note().value).toContain("absolute");
+      expect(current().querySelector<HTMLInputElement>("input[type=checkbox]")!.disabled).toBe(true);
+      await click("提交检查");
+      expect(current().textContent).toContain("还没答对");
+      edit(fields()[0]!, "48");
+      expect(current().textContent).not.toContain("还没答对");
+      await click("提交检查");
+      expect(JSON.parse(String(send.mock.calls.at(-1)![1]!.body))).toMatchObject({ assisted: true, userAnswer: "48;8;12" });
+      expect(current().textContent).toContain("参考答案");
+      await click("收起解答，自己写");
+      expect(current().textContent).not.toContain("参考答案");
+      expect(fields()[0]!.value).toBe("48");
+      await click("上一题");
+      await click("看解答，记为受助");
+      expect(current().textContent).toContain("H₁₂");
+      expect(send.mock.calls.at(-1)![1]!.body).not.toContain("absolute");
+    } finally { act(() => root.unmount()); }
+  });
+
   it("marks a missing leading component in place, then clears stale feedback on edit", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     const { publicPack, vaultToken } = compileAndSealExamPack({

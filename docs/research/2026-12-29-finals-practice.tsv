@@ -1,0 +1,9 @@
+Question	Answer	Explanation
+Let T(x,y) = (2x − 3y, 2y). Which statement is true? A. Every nonzero vector is an eigenvector. B. Only nonzero multiples of (1,0) are eigenvectors. C. Only nonzero multiples of (0,1) are eigenvectors. D. There are no eigenvectors.	B	先分清倍数和方向。T(v)=2v 的第一行给出 −3y=0，所以 y=0 且 x≠0。这个二维矩阵只有一个独立的特征方向，不能对角化。
+Write 3x² − 10xy + 4y² as vᵀHv with v=(x,y)ᵀ and H symmetric. Find H₁₂.	-5	展开时 H₁₂xy 和 H₂₁yx 都贡献交叉项。矩阵对称，所以 2H₁₂=−10。
+Classify q(x,y) = 4x² + 12xy + 9y² over the reals. A. Positive definite B. Negative definite C. Positive semidefinite but not positive definite D. Indefinite	C	q=(2x+3y)² 对所有方向非负，沿 (3,−2) 为零。找到一个零值只能排除正定，完全平方才说明没有负值。
+v(t) = (6t² - 12t) m/s, 0 ≤ t ≤ 4 s. Find distance traveled, average velocity and average speed.		取 s(0)=0，s(t)=2t³−6t²。t=2 s 时反向，位置依次为 0、−8、32 m。路程 48 m，平均速度 8 m/s，平均速率 12 m/s。
+Evaluate lim_{x→5} (x²−25)/(x−5).	10	当 x≠5 时可约去 x−5，余下 x+5 趋于 10。原式在 x=5 处无定义。
+元素 a,b,c,d 依次入栈，允许边入边出。哪个出栈序列不可能？ A. b,a,d,c B. c,b,d,a C. d,c,b,a D. c,a,b,d	D	要让 c 先出栈，a、b 必须已经入栈且还在栈内。此时 b 挡在 a 上面，下一步不能弹出 a。
+Classify q(x,y) = 4x² + 14xy + 9y² over the reals. A. Indefinite B. Positive definite C. Negative definite D. Positive semidefinite but not positive definite	A	q(1,0)=4，q(3,−2)=36−84+36=−12。既有正值又有负值，所以不定。
+v(t) = (6t² - 12t) m/s, 0 ≤ t ≤ 1 s. Find distance traveled, average velocity and average speed.		运动区间内没有反向。位移 −4 m，路程 4 m，平均速度 −4 m/s，平均速率 4 m/s。
