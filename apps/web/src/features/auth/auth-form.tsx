@@ -3,6 +3,7 @@
 import { ArrowRight, Eye, EyeOff, LoaderCircle } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { createContext, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { recordTryVisit } from "../opening/public-try/handoff-client";
 import { setOpeningLocale } from "../opening/opening-copy";
 import { continuedTryHref, type TryContinuation } from "../opening/public-try/continuation";
 import { getAuthCopy, withAuthLocaleQuery, type AuthLocale } from "./auth-copy";
@@ -44,6 +45,8 @@ export function PassRegistration({
 
 function ActivationCodeField({ locale, error }: { locale: AuthLocale; error?: string }) {
   const config = useContext(PassContext);
+  useEffect(() => { recordTryVisit("registeredPage"); }, []);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "manual">("idle");
   if (config === null) return null;
   const isEn = locale === "en";
   return (
@@ -58,26 +61,35 @@ function ActivationCodeField({ locale, error }: { locale: AuthLocale; error?: st
         hint={
           isEn
             ? "Paste your ASP1.* trial code (3 free handwritten draft diagnoses) or one-time sprint pass."
-            : "输入 ASP1. 开头的体验码（含 3 次本人手写草稿盲认排错）或买断冲刺卡密；买断零自动续费，3 天内判题有数学错误凭截图全退。"
+            : "已有激活码？粘贴以 ASP1. 开头的卡密。体验码可核对 3 次手写草稿。"
         }
       />
       {config.checkoutUrl || config.contactWechat ? (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs leading-5 text-text-2">
+        <div className="flex flex-wrap items-center gap-x-3 text-sm leading-5 text-text-2">
+          <span>{isEn ? "Need a code?" : "还没有码？"}</span>
           {config.checkoutUrl ? (
             <a
               href={config.checkoutUrl}
               target="_blank"
               rel="noopener noreferrer"
-              className="font-medium text-accent underline underline-offset-4 hover:opacity-90"
+              className="inline-flex min-h-11 items-center font-medium text-accent underline underline-offset-4 hover:opacity-90"
             >
-              {isEn ? "Get 21-day Finals Sprint Pass →" : "还没有卡密？获取 21 天期末排错冲刺卡 →"}
+              {isEn ? "Get a 21-day pass" : "购买 21 天冲刺卡"}
             </a>
           ) : null}
           {config.contactWechat ? (
-            <span>
-              {isEn ? `Trial code WeChat: ${config.contactWechat}` : `领首批内测体验码微信：${config.contactWechat}`}
-            </span>
+            <button type="button" className="min-h-11 break-all text-left text-accent underline underline-offset-4"
+              onClick={async () => {
+                try { await navigator.clipboard.writeText(config.contactWechat!); setCopyState("copied"); }
+                catch { setCopyState("manual"); }
+              }}>
+              {isEn ? "Copy WeChat ID for a trial" : "复制微信号领体验码"} · {config.contactWechat}
+            </button>
           ) : null}
+          {copyState !== "idle" && <span role="status">{copyState === "copied"
+            ? isEn ? "WeChat ID copied" : "已复制微信号"
+            : isEn ? "Select and copy the ID above" : "请手动复制上方微信号"}</span>}
+          {config.checkoutUrl && !isEn && <span className="text-xs">买断不自动续费，3 天内判题有数学错误凭截图全退。</span>}
         </div>
       ) : null}
     </div>
@@ -115,11 +127,13 @@ export function AuthForm({ mode, returnTo, tryContext, registrationClosed = fals
     const data = new FormData(form);
     const rawAdultConfirmed = data.get("adultConfirmed");
     const activationCode = data.get("activationCode");
+    const email = String(data.get("email") ?? "").trim();
+    const password = String(data.get("password") ?? "");
     const input = {
-      displayName: String(data.get("displayName") ?? ""),
-      email: String(data.get("email") ?? ""),
-      password: String(data.get("password") ?? ""),
-      confirmPassword: String(data.get("confirmPassword") ?? ""),
+      displayName: typeof activationCode === "string" || tryContext ? email.split("@")[0]!.slice(0, 120) : String(data.get("displayName") ?? ""),
+      email,
+      password,
+      confirmPassword: typeof activationCode === "string" ? undefined : String(data.get("confirmPassword") ?? ""),
       activationCode: typeof activationCode === "string" ? activationCode.trim() : undefined,
       adultConfirmed: rawAdultConfirmed === "on" || rawAdultConfirmed === "true" || rawAdultConfirmed === "1",
     };
@@ -208,10 +222,10 @@ export function AuthForm({ mode, returnTo, tryContext, registrationClosed = fals
       ) : null}
       <fieldset className="min-w-0 space-y-4" disabled={closed || submitting} aria-describedby={closed ? "registration-status" : undefined}>
         <legend className="sr-only">{mode === "register" ? copy.legendRegister : copy.legendLogin}</legend>
-        {mode === "register" ? <ActivationCodeField locale={locale} error={errors.activationCode} /> : null}
-        {mode === "register" ? (
+        {mode === "register" && !closed ? <ActivationCodeField locale={locale} error={errors.activationCode} /> : null}
+        {mode === "register" && !tryContext ? <PassContext.Consumer>{pass => pass ? null : (
           <Field label={copy.displayNameLabel} name="displayName" error={errors.displayName} autoComplete="name" maxLength={120} hint={copy.displayNameHint} />
-        ) : null}
+        )}</PassContext.Consumer> : null}
         <Field label={copy.emailLabel} name="email" type="email" error={errors.email} autoComplete="email" maxLength={320} />
         <Field
           label={copy.passwordLabel}
@@ -225,7 +239,7 @@ export function AuthForm({ mode, returnTo, tryContext, registrationClosed = fals
           showLabel={copy.showPasswordAriaLabel}
           hideLabel={copy.hidePasswordAriaLabel}
         />
-        {mode === "register" ? (
+        {mode === "register" ? <PassContext.Consumer>{pass => pass ? null : (
           <Field
             label={copy.confirmPasswordLabel}
             name="confirmPassword"
@@ -236,7 +250,7 @@ export function AuthForm({ mode, returnTo, tryContext, registrationClosed = fals
             showLabel={copy.showConfirmPasswordAriaLabel}
             hideLabel={copy.hideConfirmPasswordAriaLabel}
           />
-        ) : null}
+        )}</PassContext.Consumer> : null}
         {mode === "register" ? (
           <div className="grid gap-1.5">
             <label

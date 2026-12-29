@@ -14,7 +14,7 @@ import {
   type TryLocale,
 } from "./challenges";
 import { materialPracticeHref, tryAuthHref } from "./continuation";
-import { clearStoredTryHandoff, readStoredTryHandoff, redeemStoredTryHandoff, requestAndStoreTryHandoff, type TryHandoffRequestInput } from "./handoff-client";
+import { clearStoredTryHandoff, readStoredTryHandoff, redeemStoredTryHandoff, requestAndStoreTryHandoff, postCohortEvent, readOrCreateAnonClientKey, type TryHandoffRequestInput } from "./handoff-client";
 import type { CohortReportSummary, PartnerProfile } from "./partner-cohort";
 import { PublicTopBar } from "./public-top-bar";
 
@@ -40,36 +40,6 @@ export type PartnerGauntletSheetProps = {
   initialReport?: CohortReportSummary | null;
 };
 
-function readOrCreateAnonClientKey(): string {
-  if (typeof window === "undefined") return "ssr";
-  const keyName = "opening:try-anon-client:v1";
-  try {
-    const existing = window.sessionStorage.getItem(keyName);
-    if (existing && /^[a-z0-9]{8,32}$/.test(existing)) return existing;
-    const next = Math.random().toString(36).slice(2, 14) + Date.now().toString(36).slice(-6);
-    window.sessionStorage.setItem(keyName, next);
-    return next;
-  } catch {
-    return "ephemeral";
-  }
-}
-
-async function postCohortEvent(payload: Record<string, unknown>): Promise<boolean> {
-  try {
-    const response = await fetch("/api/opening/public-try/cohort", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(payload),
-      keepalive: true,
-    });
-    if (!response.ok) return false;
-    const receipt: unknown = await response.json();
-    return typeof receipt === "object" && receipt !== null && "ok" in receipt && receipt.ok === true;
-  } catch {
-    // The server may already have counted this attempt. Never replay it blindly.
-    return false;
-  }
-}
 
 function CohortReportView({ partner, report }: { partner: PartnerProfile; report: CohortReportSummary }) {
   const [liveReport, setLiveReport] = useState<CohortReportSummary>(report);
@@ -162,6 +132,7 @@ export function PartnerGauntletSheet({ embedded = false, entry, authenticated = 
   const [posterPng, setPosterPng] = useState<string | null>(null);
   const [socraticAngle, setSocraticAngle] = useState<SocraticAngle>("rule");
   const handoffControllerRef = useRef<AbortController | null>(null);
+  const questionHeading = useRef<HTMLHeadingElement>(null);
   const handoffPendingRef = useRef<Promise<boolean> | null>(null);
   const navigatingToAuthRef = useRef(false);
   const unmountedRef = useRef(false);
@@ -301,11 +272,12 @@ export function PartnerGauntletSheet({ embedded = false, entry, authenticated = 
       try { window.sessionStorage.removeItem(storageKey); } catch { /* Optional storage */ }
       clearStoredTryHandoff();
     }
-    if (partner.ref) {
+    if (partner.ref || !authenticated) {
       void postCohortEvent({
-        kind: "attempt", ref: partner.ref, packId: pack.id, challengeId: currentQuestion.id,
+        kind: "attempt", ref: partner.ref ?? "public", packId: pack.id, challengeId: currentQuestion.id,
         step: selectedStep, reason: selectedReason, clientKey: readOrCreateAnonClientKey(),
       }).then(received => {
+        if (!partner.ref) return;
         // A late receipt must not affect a new round of the same question.
         setRecords(prev => prev[index] !== record ? prev : prev.map(item =>
           item === record ? { ...item, cohortReceipt: received ? "received" : "unknown" } : item
@@ -383,27 +355,21 @@ export function PartnerGauntletSheet({ embedded = false, entry, authenticated = 
 
   const displayBrandTitle = partner.ref === null ? (isEn ? pack.enTitle : pack.title) : partner.brandTitle;
   const displaySubtitle = isEn && partner.ref === null
-    ? "Spot the exact broken step and violated premise in 3 high-frequency closed-book STEM exam derivations."
+    ? "Choose the first incorrect step and the reason."
     : partner.subtitle;
 
   return (
     <div lang={activeLocale} className={embedded ? "text-text" : "v19-paper min-h-dvh text-text"}>
       {!embedded && partner.mode === "public" ? <PublicTopBar entry={entry} locale={activeLocale} authenticated={authenticated} /> : null}
-      <Container className="px-4 py-6 sm:px-6 sm:py-10">
-        <div className="mx-auto max-w-[760px] space-y-6">
-          <header className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2.5">
-              <span className="inline-flex items-center gap-1.5 rounded-pill bg-accent-soft px-3 py-1 text-xs font-medium text-accent tabular-nums">
-                {isEn
-                  ? `3-Min Closed-Book Trap Check · Q${index + 1} / ${pack.items.length}`
-                  : `三题热身 · 第 ${index + 1} / ${pack.items.length} 题`}
-              </span>
-              <div className="flex flex-wrap items-center gap-2">
+      <Container className="px-4 py-4 sm:px-6 sm:py-8">
+        <div className="mx-auto max-w-[760px] space-y-3 sm:space-y-5">
+          <header className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 {partner.ref === null ? (
                   <div className="inline-flex flex-wrap rounded-pill border border-line bg-surface p-0.5 shadow-card" role="group" aria-label={isEn ? "Switch subject pack" : "切换科目题包"}>
                     {(Object.keys(TRY_GAUNTLET_PACKS) as GauntletPackKey[]).map(key => (
-                      <button key={key} type="button" onClick={() => handleRestartAll(key)} aria-pressed={packKey === key}
-                        className={`min-h-9 rounded-pill px-3.5 py-1 text-xs font-medium transition-colors ${packKey === key ? "bg-ink text-on-ink" : "text-text-2 hover:text-text"}`}>
+                      <button key={key} type="button" onClick={() => { if (key !== packKey) handleRestartAll(key); }} aria-pressed={packKey === key}
+                        className={`min-h-11 rounded-pill px-3 py-1 text-xs font-medium transition-colors ${packKey === key ? "bg-ink text-on-ink" : "text-text-2 hover:text-text"}`}>
                         {isEn ? TRY_GAUNTLET_PACKS[key].enShortLabel : TRY_GAUNTLET_PACKS[key].shortLabel}
                       </button>
                     ))}
@@ -414,7 +380,7 @@ export function PartnerGauntletSheet({ embedded = false, entry, authenticated = 
                     type="button"
                     onClick={() => setActiveLocale(cur => (cur === "zh" ? "en" : "zh"))}
                     aria-label={isEn ? "切换为中文" : "Switch language to English"}
-                    className="inline-flex min-h-9 items-center gap-1 rounded-pill border border-line bg-surface px-3 py-1 text-xs font-medium text-text-2 hover:text-text"
+                    className="inline-flex min-h-11 items-center gap-1 rounded-pill border border-line bg-surface px-3 py-1 text-xs font-medium text-text-2 hover:text-text"
                   >
                     <span className={!isEn ? "font-semibold text-text" : undefined}>中文</span>
                     <span aria-hidden="true">/</span>
@@ -422,17 +388,15 @@ export function PartnerGauntletSheet({ embedded = false, entry, authenticated = 
                   </button>
                 ) : null}
               </div>
-            </div>
-            <div className="space-y-1.5">
-              <h1 className="font-serif text-2xl font-semibold tracking-tight text-text sm:text-3xl">{displayBrandTitle}</h1>
-              <p className="max-w-[62ch] text-sm leading-6 text-text-2">{displaySubtitle}</p>
-            </div>
-
+            <div className="flex flex-wrap items-center justify-between gap-x-3">
+              <h1 className="min-w-0 break-words font-serif text-xl font-semibold tracking-tight text-text sm:text-2xl">{displayBrandTitle}</h1>
             {partner.mode === "public" ? (
               <TransitionLink href={studioHref} className="inline-flex min-h-11 items-center text-sm font-medium text-studio-pine underline underline-offset-4">
-                {isEn ? "Practice with your own questions" : "用自己的题练习"}
+                {isEn ? "Paste or import questions" : "贴题或导入讲义"}
               </TransitionLink>
             ) : null}
+            </div>
+            {partner.ref && <p className="max-w-[62ch] break-words text-sm leading-6 text-text-2">{displaySubtitle}</p>}
             <div className="grid grid-cols-3 gap-1.5" aria-hidden="true">
               {pack.items.map((item, stepIdx) => (
                 <span
@@ -449,16 +413,16 @@ export function PartnerGauntletSheet({ embedded = false, entry, authenticated = 
             </div>
           </header>
 
-        <article className="rounded-card border border-line bg-surface p-5 shadow-float sm:p-7">
+        <article className="min-w-0 rounded-card border border-line bg-surface p-4 shadow-float [overflow-wrap:anywhere] sm:p-7">
           <div className="mb-2.5 flex items-center justify-between text-xs font-medium text-accent tabular-nums">
             <span>{localizedQuestion.topic}</span>
-            <span>{isEn ? `Item ${index + 1} / ${pack.items.length}` : `进度 ${index + 1} / ${pack.items.length}`}</span>
+            <span>{isEn ? `Item ${index + 1} / ${pack.items.length}` : `第 ${index + 1} / ${pack.items.length} 题`}</span>
           </div>
-          <h2 className="font-serif text-xl font-semibold leading-relaxed text-text">{localizedQuestion.question}</h2>
+          <h2 ref={questionHeading} tabIndex={-1} className="scroll-mt-32 font-serif text-xl font-semibold leading-relaxed text-text focus:outline-none">{localizedQuestion.question}</h2>
 
           <fieldset disabled={Boolean(currentRecord)} className="mt-5 min-w-0">
             <legend className="mb-2.5 text-sm font-semibold text-text">
-              {isEn ? "1. Which step breaks the derivation?" : "1. 哪一步推导开始掉坑？"}
+              {isEn ? "1. Which step breaks the derivation?" : "1. 从哪一步开始出错？"}
             </legend>
             <div className="space-y-2">
               {localizedQuestion.steps.map((stepText, sIdx) => {
@@ -529,10 +493,10 @@ export function PartnerGauntletSheet({ embedded = false, entry, authenticated = 
                   : currentRecord.honestSkipped
                     ? isEn
                       ? `Honest reveal: the derivation actually breaks at Step ${currentQuestion.brokenStep + 1}.`
-                      : `卡住很正常，考场十个人有七个会漏看这里 —— 真正断在第 ${currentQuestion.brokenStep + 1} 步。`
+                      : `先看第 ${currentQuestion.brokenStep + 1} 步，核对用到的条件。`
                     : isEn
                       ? `Trap alert: the derivation actually breaks at Step ${currentQuestion.brokenStep + 1}.`
-                      : `掉坑提醒：真正断在第 ${currentQuestion.brokenStep + 1} 步。`}
+                      : `第 ${currentQuestion.brokenStep + 1} 步开始出错。`}
               </p>
               <p className="text-read text-text-2">{localizedQuestion.diagnosis}</p>
               {currentRecord.cohortReceipt === "pending" ? (
@@ -588,7 +552,9 @@ export function PartnerGauntletSheet({ embedded = false, entry, authenticated = 
               </div>
 
               {index + 1 < pack.items.length ? (
-                <button type="button" onClick={() => { setIndex(i => i + 1); setSelectedStep(null); setSelectedReason(null); setSocraticAngle("rule"); }}
+                <button type="button" onClick={() => { setIndex(i => i + 1); setSelectedStep(null); setSelectedReason(null); setSocraticAngle("rule");
+                  requestAnimationFrame(() => { questionHeading.current?.focus({ preventScroll: true }); questionHeading.current?.scrollIntoView?.({ block: "start" }); });
+                }}
                   className="min-h-11 w-full rounded-ctl bg-ink px-4 py-2.5 font-medium text-on-ink hover:opacity-90 focus-visible:outline-2 focus-visible:outline-focus-ring">
                   {isEn ? `Next question (${index + 2} / ${pack.items.length})` : `下一题 (${index + 2} / ${pack.items.length})`}
                 </button>

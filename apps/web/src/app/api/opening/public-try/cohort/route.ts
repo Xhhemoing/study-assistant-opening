@@ -1,5 +1,10 @@
 import crypto from "node:crypto";
 import { z } from "zod";
+import { requirePrincipal } from "../../../../../features/auth/service";
+import { getAuthRuntime } from "../../../../../server/runtime";
+import { cookieAuthBaseUrl } from "../../../../../middleware";
+import { isAllowedCookieAuthOrigin } from "../../../../../features/opening/access-policy";
+import { inspectWorkspaceSprintPass } from "../../../../../features/auth/sprint-pass-redemption";
 import { challenges, GAUNTLET_PACK_KEYS, gradeTry, TRY_GAUNTLET_PACKS } from "../../../../../features/opening/public-try/challenges";
 import {
   getCohortReportSummary,
@@ -7,12 +12,16 @@ import {
   normalizePartnerRef,
   recordCohortAttempt,
   recordCohortCtaClick,
+  countTryStage,
 } from "../../../../../features/opening/public-try/partner-cohort";
 
 export const runtime = "nodejs";
 const headers = { "Cache-Control": "no-store" };
 
 const postSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("visit"), stage: z.enum(["opened", "imported", "registeredPage"]),
+    clientKey: z.string().regex(/^[a-z0-9]{8,32}$/) }).strict(),
+  z.object({ kind: z.literal("paywall") }).strict(),
   z
     .object({
       kind: z.literal("attempt"),
@@ -34,6 +43,7 @@ const postSchema = z.discriminatedUnion("kind", [
 ]);
 
 function deriveAnonymousVisitorHash(request: Request, clientKey?: string): string {
+  if (clientKey && clientKey !== "ephemeral") return crypto.createHash("sha256").update(clientKey).digest("hex").slice(0, 24);
   const cookie = request.headers.get("cookie") ?? "";
   const learnerMatch = /(?:^|;\s*)aistudy_wb_learner=([^;]+)/.exec(cookie)?.[1] ?? "";
   const ip =
@@ -65,6 +75,22 @@ export async function POST(request: Request): Promise<Response> {
     return Response.json({ error: "参数校验未通过" }, { status: 400, headers });
   }
   const data = parsed.data;
+  if (data.kind === "visit") {
+    countTryStage(data.stage, deriveAnonymousVisitorHash(request, data.clientKey));
+    return Response.json({ ok: true }, { headers });
+  }
+  if (data.kind === "paywall") {
+    const base = cookieAuthBaseUrl(process.env, new URL(request.url).origin);
+    if (!base || !isAllowedCookieAuthOrigin(request.headers.get("origin"), base) || request.headers.get("sec-fetch-site") === "cross-site")
+      return Response.json({ ok: false }, { status: 403, headers });
+    const runtime = getAuthRuntime();
+    const principal = await requirePrincipal(runtime, request).catch(() => null);
+    if (!principal) return Response.json({ ok: false }, { status: 401, headers });
+    const pass = await inspectWorkspaceSprintPass(runtime.sql, principal.workspaceId);
+    if (!pass.hasUnlimitedPass && pass.handwrittenTrialUsed === 3 && pass.handwrittenTrialLimit === 3)
+      countTryStage("paywall", principal.workspaceId);
+    return Response.json({ ok: true }, { headers });
+  }
   const safeRef = normalizePartnerRef(data.ref);
   if (!safeRef || !isRegisteredPartnerRef(safeRef)) {
     return Response.json({ error: "非法或未登记的渠道标识" }, { status: 400, headers });

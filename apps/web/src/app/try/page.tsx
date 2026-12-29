@@ -122,7 +122,7 @@ export default async function PublicTryPage({ searchParams }: { searchParams: Pr
   const useHeavyStudio = !initialChallenge && params.view !== "report" &&
     (explicitStudio || isSprintMode || params.tab === "workbench");
   const importMaterial = !initialChallenge && !useHeavyStudio && params.view !== "report" &&
-    (!warmup || params.studio === "1" || params.import === "1");
+    (params.studio === "1" || params.import === "1");
 
   const partnerProfile = resolvePartnerProfile(params.ref, params.pack);
   const gauntletViewMode = params.view === "report" ? "report" : "gauntlet";
@@ -132,7 +132,7 @@ export default async function PublicTryPage({ searchParams }: { searchParams: Pr
       : null;
 
   const closedBook = params.tab === "workbench" && !isSprintMode && !importMaterial;
-  const scope = params.mode === "cs408" || (closedBook && params.discipline === "cs408") ? "cs408"
+  const scope = params.mode === "cs408" || ((closedBook || (explicitStudio && !isSprintMode)) && params.discipline === "cs408") ? "cs408"
     : params.mode === "math1" || importMaterial ? "math" : "all";
   const entry = useHeavyStudio ? await resolveWorkbenchEntry(scope, closedBook ? params.problem : undefined) : null;
   if (useHeavyStudio && !entry) return <InvalidPracticeLink en={locale === "en"} guest />;

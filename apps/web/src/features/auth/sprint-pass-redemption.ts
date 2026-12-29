@@ -1,4 +1,5 @@
 import { createIdentityRepository } from "@aistudy/database";
+import { countTryStage } from "../opening/public-try/partner-cohort";
 import type { Sql, TransactionSql } from "postgres";
 import { ApiError, jsonError, mapDomainError, registerUser, type AuthRuntime } from "./service";
 import { verifySprintPassToken, type SprintPass } from "./sprint-pass-token";
@@ -131,24 +132,29 @@ export async function inspectWorkspaceSprintPass(sql: Sql, workspaceId: string):
   };
 }
 
-export function redeemSprintPassForWorkspace(sql: Sql, workspaceId: string, body: unknown) {
+export async function redeemSprintPassForWorkspace(sql: Sql, workspaceId: string, body: unknown) {
   const token = requireSprintPass(body);
-  return sql.begin("isolation level read committed", async tx => {
+  const status = await sql.begin("isolation level read committed", async tx => {
     await claimPass(tx, workspaceId, token);
     return inspectWorkspaceSprintPass(tx, workspaceId);
   });
+  if (token.sku !== "trial_3") countTryStage("paid", workspaceId);
+  return status;
 }
 
-export function claimSprintPassShareBonus(sql: Sql, workspaceId: string): Promise<WorkspaceSprintPassStatus> {
-  return sql.begin("isolation level read committed", async tx => {
+export async function claimSprintPassShareBonus(sql: Sql, workspaceId: string): Promise<WorkspaceSprintPassStatus> {
+  const result = await sql.begin("isolation level read committed", async tx => {
     await tx`SELECT pg_advisory_xact_lock(hashtext('asp1_trial'), hashtext(${workspaceId}))`;
-    await tx`
+    const added = await tx`
       INSERT INTO opening_parent_interaction_budgets (workspace_id, id, budget_cents, max_provider_calls)
       VALUES (${workspaceId}, 'asp1_share_bonus:1', 150, 3)
       ON CONFLICT (workspace_id, id) DO NOTHING
+      RETURNING id
     `;
-    return inspectWorkspaceSprintPass(tx, workspaceId);
+    return { status: await inspectWorkspaceSprintPass(tx, workspaceId), added: added.length };
   });
+  if (result.added) countTryStage("bonus", workspaceId);
+  return result.status;
 }
 
 export function consumeHandwrittenDiagnosisQuota(

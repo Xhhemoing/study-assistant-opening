@@ -8,7 +8,7 @@ export type LoginInput = { email: string; password: string };
 export type RegisterInput = LoginInput & {
   activationCode?: string;
   displayName: string;
-  confirmPassword: string;
+  confirmPassword: string | undefined;
   adultConfirmed: boolean;
 };
 
@@ -60,7 +60,7 @@ export function validateRegisterInput(input: RegisterInput, locale: AuthLocale =
   }
   if (!input.displayName.trim()) errors.displayName = copy.missingDisplayName;
   if (input.password.length < 8) errors.password = copy.shortPassword;
-  if (input.confirmPassword !== input.password) {
+  if ((input.activationCode === undefined || input.confirmPassword !== undefined) && input.confirmPassword !== input.password) {
     errors.confirmPassword = copy.passwordMismatch;
   }
   if (!input.adultConfirmed) {

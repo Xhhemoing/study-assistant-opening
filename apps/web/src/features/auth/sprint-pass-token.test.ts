@@ -26,6 +26,8 @@ it("opens the gated form with a required prefilled code and acquisition guidance
   expect(html).toContain("激活码 / 冲刺卡密");
   expect(html).toContain("https://mbd.pub/o/bread/aistudy-finals");
   expect(html).toContain("aistudy_seed");
+  expect(html).not.toMatch(/name="(displayName|confirmPassword)"/);
+  for (const field of ["email", "password", "adultConfirmed"]) expect(html).toContain(`name="${field}"`);
   expect(html.match(/<input[^>]+name="activationCode"[^>]*>/)?.[0]).toContain('value="ASP1.demo"');
 });
 
