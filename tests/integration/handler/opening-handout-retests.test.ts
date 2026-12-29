@@ -73,6 +73,55 @@ it("shares only the signed-in learner's verified mark and refuses a stale tab or
   for (const headers of [other, {}]) expect((await (await ledger(request("ledger", headers))).json()).attemptsCount).toBe(0);
 });
 
+it.each(["independent", "missed", "assisted", "practice"])("keeps the first condition change across devices: %s", async outcome => {
+  const email = randomUUID() + "@example.com";
+  const owner = await signIn(email), second = await signIn(email, true);
+  const original = { action: "adapt_material", rawText:
+    "v(t) = (3t^2 - 6t) m/s, 0 ≤ t ≤ 3.5 s. Find distance traveled, average velocity and average speed." };
+  const { publicPack, vaultToken } = await post(owner, original);
+  const grade = { action: "grade_compiled_item", packId: publicPack.packId, itemId: "exam-1", vaultToken, capability: "final_only" };
+  expect((await post(owner, { ...grade, userAnswer: "0;0;0" })).result.variantPlan).toBeUndefined();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() - 172800200);
+  let plan;
+  try { plan = (await post(owner, { ...grade, userAnswer: "113/8;7/4;113/28", assisted: true })).result.variantPlan; }
+  finally { clock.mockRestore(); }
+  const open = { action: "open_compiled_variant", packId: grade.packId, itemId: grade.itemId, ...plan, round: "retest" };
+  const probe = await post(second, open);
+  expect(probe).toMatchObject({ check: "turns", prompt: expect.stringContaining("3t² - 4t") });
+  expect(JSON.stringify(publicPack)).not.toContain(probe.prompt);
+  const submit = { ...grade, packId: probe.packId, itemId: probe.itemId, vaultToken: probe.vaultToken,
+    userAnswer: "1;-1;1;0", firstSight: true };
+  await post(second, { ...submit, userAnswer: "1;-1;1;" }, 400);
+  const first = await post(second, { ...submit, firstSight: outcome !== "practice", assisted: outcome === "assisted",
+    userAnswer: outcome === "missed" ? "1;-1;1;1" : submit.userAnswer });
+  expect(first.result.firstResult).toBe(outcome);
+  expect((await post(owner, submit)).result.firstResult).toBeNull();
+  expect((await post(owner, sync)).history).toEqual([expect.objectContaining({ result: outcome, sourceAssisted: true })]);
+  expect((await post(await signIn(), sync)).history).toEqual([]);
+});
+
+it("requires both the changed form and its justification, and cannot count it twice under a new title", async () => {
+  const owner = await signIn();
+  for (const title of ["Class", "Renamed"]) {
+    const { publicPack, vaultToken } = await post(owner, { action: "adapt_material", title,
+      rawText: "Classify q(x,y) = 4x² + 12xy + 9y² over the reals. A. Positive definite B. Negative definite C. Positive semidefinite but not positive definite D. Indefinite" });
+    const original = { packId: publicPack.packId, itemId: "exam-1", vaultToken };
+    const answer = { ...original, action: "grade_compiled_item", capability: "final_only", title, userAnswer: "C" };
+    const now = Date.now(), clock = vi.spyOn(Date, "now").mockReturnValue(now - 172800100);
+    let plan;
+    try {
+      plan = (await post(owner, answer)).result.variantPlan;
+      await post(owner, { ...original, ...plan, action: "open_compiled_variant", round: "retest" }, 409);
+    } finally { clock.mockRestore(); }
+    const probe = await post(owner, { ...original, ...plan, action: "open_compiled_variant", round: "retest" });
+    expect(probe.prompt).toContain("x² + 4xy + 2y²");
+    const submit = { ...answer, packId: probe.packId, itemId: probe.itemId, vaultToken: probe.vaultToken, firstSight: true };
+    await post(owner, { ...submit, userAnswer: "IND" }, 400);
+    const result = (await post(owner, { ...submit, userAnswer: "2;-2;IND" })).result;
+    expect(result).toMatchObject({ correct: true, firstResult: title === "Class" ? "independent" : "practice" });
+  }
+});
+
 it("resumes the same sealed handout on a second login, without accepting another user or replaying a completed task", async () => {
   const email = randomUUID() + "@example.com";
   const owner = await signIn(email), other = await signIn(), second = await signIn(email, true);

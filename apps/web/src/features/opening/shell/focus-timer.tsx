@@ -61,7 +61,7 @@ export function FocusTimer(props?: { active?: boolean; controlId?: string }) {
     <button ref={triggerRef} type="button" className={ui.quiet} aria-expanded={expanded} aria-controls={controlId} onClick={() => setExpanded(value => !value)} title="专注计时，仅当前页面有效"><Timer size={14} aria-hidden="true" /><span className="tabular-nums">{formatFocusTime(remaining)}</span></button>
     {expanded ? <div id={controlId} className="absolute right-0 top-11 z-30 w-60 rounded-card border border-line bg-popover p-3.5 shadow-float">
       <label className="flex items-center justify-between gap-2 text-xs font-medium text-text-2">专注时长<select className={`${ui.input} max-w-24 tabular-nums`} aria-label="专注时长" disabled={deadline !== null} value={minutes} onChange={event => { const value = Number(event.target.value); setMinutes(value); setRemaining(value * 60); }}>
-        {[15, 25, 45].map(value => <option key={value} value={value}>{value} 分钟</option>)}
+        {[5, 10, 15, 25, 45, 60].map(value => <option key={value} value={value}>{value} 分钟</option>)}
       </select></label>
       <div className="mt-3 flex gap-2"><button type="button" className={ui.primary} onClick={toggle} disabled={remaining === 0}>{deadline === null ? <Play size={13} aria-hidden="true" /> : <Pause size={13} aria-hidden="true" />}{deadline === null ? "开始" : "暂停"}</button><button type="button" className={ui.secondary} onClick={() => { setDeadline(null); setRemaining(minutes * 60); }}><RotateCcw size={13} aria-hidden="true" />重置</button></div>
       <p className="mt-3 text-xs leading-5 text-text-3">仅作计时，不计入学习记录。</p>

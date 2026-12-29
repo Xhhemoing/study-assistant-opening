@@ -1,6 +1,6 @@
 import { evaluateMathExpression } from "./math1-exam-verifier";
 
-export type ExamVariant = Readonly<{ prompt: string; answer: string }>;
+export type ExamVariant = Readonly<{ prompt: string; answer: string; check?: "turns" | "form"; explanation?: string }>;
 
 // Same-method practice only. The blind-transfer generator deliberately changes the method.
 type Exercise = {
@@ -9,6 +9,8 @@ type Exercise = {
   answer: string;
   hint?: "motion" | "cramer" | "volume" | "rowOps";
   alternatives: () => string[];
+  transfer?: (used: Set<string>) => ExamVariant | undefined;
+  explanation?: string;
 };
 
 function near(n: number) {
@@ -51,15 +53,95 @@ function motion(a: number, b: number, tenths: number): Exercise {
   ];
   return {
     family: "motion", hint: "motion", answer: answers.join("; "),
+    explanation: [
+      `令 v(t)=0，除起点外还有 t=${fraction(b, a)} s。` +
+        (turns ? "区间内速度由负变正，路程要分段。" : "它不在区间内部，途中没有反向。"),
+      `取 s(0)=0，积分得 s(t)=${a}t³/3−${b}t²/2，位移 s(${tenths / 10})=${fraction(displacement, 6000)} m。`,
+      (turns ? `折返点的位置为 ${fraction(-(b ** 3), 6 * a ** 2)} m。把前后两段位移的绝对值相加` : "取位移的绝对值") +
+        `，路程为 ${answers[0]} m。`,
+      `平均速度用位移除以时间，得 ${answers[1]} m/s。平均速率用路程除以时间，得 ${answers[2]} m/s。`,
+    ].join("\n"),
     work: [turns, Math.sign(displacement), tenths % 10 === 0, b % a === 0].join(","),
-    alternatives: () => near(Math.floor(tenths / 10)).map(k =>
-      "v(t) = (" + a + "t² - " + b + "t) m/s, 0 ≤ t ≤ " + (10 * k + tenths % 10) / 10 +
-      " s. Find distance traveled, average velocity and average speed."),
+    alternatives: () => near(Math.floor(tenths / 10)).map(k => motionText(a, b, k + tenths % 10 / 10)).concat(
+        [2, 3, 4, 5].map(k => motionText(a * k, b * k, tenths / 10))),
+    transfer: used => {
+      // Cross the nonzero root. An endpoint at v=0 is not a turn inside the interval.
+      for (const t of [1, 2, 4, 3, 5, 6]) {
+        for (const k of [a, 2, 3, 4, 5, 6]) {
+          const n = k * t + (turns ? 1 : -1);
+          if (n < 1 || n > 99) continue;
+          const next = motion(k, n, 10 * t);
+          if (used.has("motion" + next.answer)) continue;
+          used.add("motion" + next.answer);
+          return { prompt: motionText(k, n, t), answer: next.answer + (turns ? ";0" : ";1"), check: "turns",
+            explanation: next.explanation };
+        }
+      }
+    },
   };
+}
+
+function motionText(a: number, b: number, t: number) {
+  return "v(t) = (" + a + "t² - " + b + "t) m/s, 0 ≤ t ≤ " + t +
+    " s. Find distance traveled, average velocity and average speed.";
+}
+
+// Remove one leading question label for matching only. Keep the printed prompt and all conditions.
+function withoutQuestionLabel(prompt: string) {
+  return prompt.trim().replace(/^(?:#{1,4}\s*)?(?:(?:Problem|Question|Exercise|Example|Q|例题?|练习)\s*\d+|题\s*\d+(?=\s*[:：])|第[一二三四五六七八九十百\d]+[题道]|【\d+】|\d+(?=\s*[.、．)）](?!\d)))\s*[.、．:：)）]?\s*/i, "");
+}
+
+// Positive leading coefficient. Verify the actual option text, never a fixed answer letter.
+export function classifyForm(stem: string) {
+  const match = /^Classify q\(x,y\)\s*=\s*([1-9]\d?)?x(?:²|\^2)\s*([+−-])\s*(\d{1,2})xy\s*\+\s*([1-9]\d?)?y(?:²|\^2) over the reals[.?]?$/.exec(withoutQuestionLabel(stem));
+  if (!match) return;
+  const a = Number(match[1] ?? 1), h = Number(match[3]) / (match[2] === "+" ? 2 : -2), c = Number(match[4] ?? 1);
+  const det = a*c - h*h;
+  return { id: [a, h, c].join(","), sign: Math.sign(det), explanation: formReason(a, h, c),
+    label: det < 0 ? "Indefinite" : det > 0 ? "Positive definite" : "Positive semidefinite but not positive definite" };
+}
+
+function formReason(a: number, h: number, c: number) {
+  const det = a*c - h*h;
+  const ratio = fraction(2 * Math.abs(h), 2 * a);
+  const rest = fraction(4 * Math.abs(det), 4 * a);
+  const square = (a === 1 ? "" : a) + (h === 0 ? "x²" : `(x ${h < 0 ? "−" : "+"} ${ratio === "1" ? "" : ratio + "·"}y)²`);
+  const direction = fraction(-2 * h, 2 * a);
+  return [
+    `xy 项由两个对称位置给出，所以 2H₁₂ = ${2 * h}，H₁₂ = ${h}，det H = ${det}。`,
+    "配方得 q = " + square + (det === 0 ? "" : ` ${det > 0 ? "+" : "−"} ${rest === "1" ? "" : rest + "·"}y²`) + "。",
+    det > 0 ? "两项均非负，只有原点能同时取零，所以正定。"
+      : det === 0 ? `q(${direction}, 1) = 0，排除了正定。完全平方说明所有方向都非负，所以半正定。`
+      : `q(1, 0) = ${a}，q(${direction}, 1) = −${rest}。能取正值也能取负值，所以不定。`,
+  ].join("\n");
+}
+
+export function formVariants(sign: number, used: Set<string>): [ExamVariant, ExamVariant] | undefined {
+  const pick = (same: boolean): ExamVariant | undefined => {
+    for (let a = 1; a <= 8; a++) for (let c = 2; c <= 9; c++) for (let h = 2; h <= 9; h++) {
+      const det = a*c - h*h;
+      const id = [a,h,c].join(",");
+      if ((Math.sign(det) === sign) !== same || used.has(id)) continue;
+      used.add(id);
+      return { check: "form", prompt: "Classify q(x,y) = " + (a === 1 ? "" : a) + "x² + " + (2*h) + "xy + " + c + "y² over the reals.",
+        explanation: formReason(a,h,c),
+        answer: [h, det, det < 0 ? "IND" : det > 0 ? "PD" : "PSD"].join(";") };
+    }
+  };
+  const now = pick(true), later = pick(false);
+  return now && later ? [now, later] : undefined;
 }
 
 function appliedExercise(stem: string): Exercise | null {
   const body = stem.replace(/−/g, "-").replace(/\s+/g, " ").trim();
+  const matrix = /^已知\s*A\s*=\s*\[\s*(-?\d{1,4})\s*,\s*(-?\d{1,4})\s*;\s*(-?\d{1,4})\s*,\s*(-?\d{1,4})\s*\](?:[，,]\s*回答下列问题)?[。:：]?\s*\d+[.、]\s*求(?:矩阵\s*)?(?:A\s*的)?(秩|迹|行列式)[。?？]?$/.exec(body);
+  if (matrix) {
+    const [a,b,c,d] = matrix.slice(1,5).map(Number) as [number,number,number,number];
+    const det = a*d - b*c;
+    const answer = matrix[5] === "迹" ? a+d : matrix[5] === "行列式" ? det
+      : det !== 0 ? 2 : a || b || c || d ? 1 : 0;
+    return { family: "sharedMatrix", answer: String(answer), work: matrix[5]!, alternatives: () => [] };
+  }
   const trip = /^v\(t\) *= *\((\d{1,2})t(?:²|\^2) *- *(\d{1,2})t\) m\/s, 0 (?:≤|<=) t (?:≤|<=) (\d{1,2}(?:\.\d)?) s\. Find distance traveled, average velocity and average speed[.?]?$/.exec(body)
     ?? /^A particle moves along a (?:horizontal|straight) path with a velocity of v *= *\((\d{1,2})t(?:²|\^2) *- *(\d{1,2})t\) m\/s, where t is the time in seconds\. (?:If it is initially located at the origin [O0], determine|Determine) the distance traveled in (\d{1,2}(?:\.\d)?) s, and the particle['’]s average velocity and average speed during the time interval\.$/.exec(body);
   if (trip) {
@@ -94,7 +176,7 @@ function appliedExercise(stem: string): Exercise | null {
 // Parse the entire stem. Never discard qualifications such as a domain or a second subquestion.
 function solve(prompt: string): Exercise | null {
   if (prompt.length > 360) return null;
-  const stem = prompt.trim().replace(/^(?:#{1,4}\s*)?(?:(?:Problem|Question|Exercise|Example|Q|例题?|练习)\s*\d+|第[一二三四五六七八九十百\d]+[题道]|【\d+】|\d+(?=\s*[.、．)）](?!\d)))\s*[.、．:：)）]?\s*/i, "");
+  const stem = withoutQuestionLabel(prompt);
   const applied = appliedExercise(stem);
   if (applied) return applied;
   const s = formula(stem);
@@ -187,7 +269,12 @@ export function selectExamVariants(source: Exercise, used: Set<string>): [ExamVa
     if (!candidate || candidate.family !== source.family || candidate.work !== source.work) continue;
     const { answer } = candidate;
     if (used.has(source.family + answer) || pair.some(v => v.answer === answer)) continue;
-    pair.push({ prompt, answer });
+    pair.push({ prompt, answer, ...(candidate.explanation && { explanation: candidate.explanation }) });
+    if (pair.length === 1 && source.transfer) {
+      used.add(source.family + answer);
+      const next = source.transfer(used);
+      if (next) return [pair[0]!, next];
+    }
     if (pair.length === 2) {
       for (const v of pair) used.add(source.family + v.answer);
       return [pair[0]!, pair[1]!];

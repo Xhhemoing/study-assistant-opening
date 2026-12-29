@@ -2885,6 +2885,8 @@ it.skipIf(process.env.OPENING_PGLITE_PG16 !== "1")("executes saved misconception
         mode text DEFAULT 'listen', created_at timestamptz DEFAULT now(), updated_at timestamptz DEFAULT now());
       CREATE TABLE opening_learning_sessions (id uuid PRIMARY KEY, workspace_id uuid, owner_user_id uuid, course_id uuid,
         activity_id uuid, source_ids uuid[]);
+      CREATE TABLE agent_runs (id uuid PRIMARY KEY, workspace_id uuid NOT NULL, user_id uuid NOT NULL,
+        conversation_id uuid NOT NULL, source_turn_id uuid NOT NULL UNIQUE, privacy_epoch int NOT NULL, status text NOT NULL);
       CREATE TABLE opening_teaching_activities (id uuid PRIMARY KEY, workspace_id uuid, owner_user_id uuid, source_ids uuid[]);
       CREATE TABLE opening_source_chunks (id uuid PRIMARY KEY, source_id uuid, source_version int);
       CREATE TABLE opening_sources (id uuid PRIMARY KEY, workspace_id uuid, version int, upload_state text, created_at timestamptz DEFAULT to_timestamp(0));

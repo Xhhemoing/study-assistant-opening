@@ -215,6 +215,56 @@ it.each(["all", "retests"] as const)("shows the same account's outstanding hando
   } finally { localStorage.removeItem(key); localStorage.removeItem(key + "-other"); }
 });
 
+it("opens a changed-condition form from Review and sends the reasoning plus explicit first sight", async () => {
+  mockListDue.mockResolvedValue([]);
+  const plan = { dueAt: Date.now() - 100, receipt: "b".repeat(64), synced: true };
+  const submit = vi.fn();
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+    if (!url.endsWith("/math1-exam")) return new Response(null, { status: 404 });
+    const data = JSON.parse(String(init.body));
+    if (data.action === "sync_handout_retests") return Response.json({ retests: [
+      { title: "二次型", packId: "forms", itemId: "exam-1", retest: "ready", plan }] });
+    if (data.action === "open_compiled_variant") return Response.json({
+      packId: "forms-exam-1-retest", itemId: "exam-1-retest", vaultToken: "sealed",
+      practiceFocus: "form", check: "form", prompt: "Classify q(x,y) = x² + 4xy + 2y² over the reals." });
+    submit(data);
+    return Response.json({ result: { verified: true, correct: true, masteryOutcome: "hollow", firstResult: "independent" } });
+  }));
+  await act(async () => root.render(<ReviewHub initialTab="retests" />));
+  const click = (label: string) => act(async () => [...host.querySelectorAll("button")].find(b => b.textContent === label)!.click());
+  await click("开始 48 小时复测");
+  const section = host.querySelector("article[data-testid='compiled-item-exam-1-retest']")!;
+  const inputs = section.querySelectorAll<HTMLInputElement>('input[type="text"]');
+  const fresh = section.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+  expect(fresh.checked).toBe(false);
+  await act(async () => {
+    for (const [i, value] of ["2", "-2"].entries()) {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(inputs[i], value);
+      inputs[i]!.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    const select = section.querySelector("select")!;
+    select.value = "IND";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    fresh.click();
+  });
+  await click("提交检查");
+  expect(submit).toHaveBeenCalledWith(expect.objectContaining({ firstSight: true, assisted: false, userAnswer: "2;-2;IND" }));
+  expect(host.textContent).toContain("首次独立答对");
+  localStorage.removeItem("aistudy.exam_pack.progress.v1:verified-review-reentry-test");
+});
+
+it("shows the first result after the last changed-condition task has left the queue", async () => {
+  mockListDue.mockResolvedValue([]);
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => url.endsWith("/math1-exam")
+    ? Response.json({ retests: [], history: [{ title: "运动学", itemId: "exam-1", sourceAssisted: true,
+      firstAt: new Date().toISOString(), result: "missed" }] }) : new Response(null, { status: 404 })));
+  await act(async () => root.render(<ReviewHub initialTab="retests" />));
+  const entry = [...host.querySelectorAll("p")].find(el => el.textContent?.includes("首次未答对"))!;
+  expect(entry.textContent).toContain("原题受助");
+  expect(entry.closest("[hidden], details:not([open])")).toBeNull();
+  expect(host.textContent).not.toContain("首次独立答对");
+});
+
 it("restores an account retest without a browser draft, then refreshes after another device finishes", async () => {
   mockListDue.mockResolvedValue([]);
   const retests = [{ title: "换设备的线代讲义", packId: "pack", itemId: "exam-1", retest: "assisted",

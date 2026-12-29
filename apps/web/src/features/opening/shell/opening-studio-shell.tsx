@@ -146,6 +146,9 @@ function OpeningStudioShellInner({
     ["studio", "closed-book"].includes(searchParams.get("view") ?? "")
   );
   const immersiveReturn = resolveImmersiveReturn(pathname, isPracticeLab, locale);
+  const desk = pathname === "/opening/practice" && !searchParams.has("sourceId")
+    && !["studio", "warmup", "closed-book"].includes(searchParams.get("view") ?? "")
+    && searchParams.get("discipline") !== "cs408" && (searchParams.get("import") === "1" || !isPracticeLab);
   const isImmersive = immersiveReturn !== null;
   const navItems = openingNavigation({ locale });
   const activeNavItem = navItems.find(item => navigationIsActive(item.href, pathname, "", { locale }));
@@ -337,7 +340,7 @@ function OpeningStudioShellInner({
                               <BookOpen size={24} className="text-studio-pine" aria-hidden />
                               <span>{locale === "en" ? "AIstudy" : "学页"}</span>
                             </TransitionLink>
-                            <button
+                            {!desk && <button
                               type="button"
                               aria-label={locale === "en" ? compact ? "Expand navigation" : "Collapse navigation" : compact ? "展开导航" : "收起导航"}
                               aria-expanded={!compact}
@@ -345,9 +348,10 @@ function OpeningStudioShellInner({
                               className="inline-flex size-9 items-center justify-center rounded-ctl text-text-3 transition-colors hover:bg-studio-well hover:text-studio-pine"
                             >
                               {compact ? <ChevronsLeftRight size={14} aria-hidden /> : <ChevronsRightLeft size={14} aria-hidden />}
-                            </button>
+                            </button>}
                           </div>
-                          <StudioNavigation {...navProps} label={copy.nav.desktopLabel} compact={compact} />
+                          {desk ? <span className="hidden md:block" /> :
+                            <StudioNavigation {...navProps} label={copy.nav.desktopLabel} compact={compact} />}
                         </div>
 
                         <div className="flex shrink-0 items-center justify-self-end gap-1">

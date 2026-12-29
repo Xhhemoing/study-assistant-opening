@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Camera, Paperclip, X } from "lucide-react";
+import { Camera, Paperclip, X, ZoomIn, ZoomOut } from "lucide-react";
 import { z } from "zod";
 import { getVerifiedSessionIdentity } from "../../../auth/session-identity";
 import { isAiReadinessChecklistHardBlocker } from "../../assistant/ai-readiness-model";
@@ -22,6 +22,8 @@ const checklist = z.object({ items: z.array(z.object({
   detail: z.string(), fixHint: z.string(),
 })) });
 
+export type HandoutOriginal = { file: File; label: string };
+
 type Props = {
   en: boolean;
   guest: boolean;
@@ -30,14 +32,42 @@ type Props = {
   busy: boolean;
   onEdit: (text: string) => void;
   onFile: (name: string, text: string) => void;
+  onImage?: (image?: HandoutOriginal) => void;
+  onPicking: (picking: boolean) => void;
   onReading: (busy: boolean) => void;
   onError: (error: string | null) => void;
 };
 
+export function HandoutImage({ file, en, label }: { file: File | string; en: boolean; label?: string }) {
+  const [image, setImage] = useState<{ file: File; url: string }>();
+  const [zoom, setZoom] = useState(false);
+  useEffect(() => {
+    setZoom(false);
+    if (typeof file === "string") return;
+    const url = URL.createObjectURL(file);
+    setImage({ file, url });
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+  const url = typeof file === "string" ? file : image?.file === file ? image.url : null;
+  if (!url) return null;
+  return <figure className="min-w-0">
+    <figcaption className="flex items-center justify-between gap-2 text-sm text-text-2">
+      <span className="min-w-0 break-all">{label ?? (en ? "Original image" : "题目原图")}</span>
+      <button type="button" aria-pressed={zoom} onClick={() => setZoom(!zoom)}
+        className="inline-flex min-h-11 items-center gap-1.5 px-2 text-studio-pine">
+        {zoom ? <ZoomOut size={16} /> : <ZoomIn size={16} />}
+        {zoom ? (en ? "Fit" : "适宽") : (en ? "Zoom in" : "放大")}
+      </button>
+    </figcaption>
+    <div className="max-h-[42dvh] overflow-auto overscroll-contain rounded-ctl bg-studio-well" tabIndex={0}>
+      <img src={url} alt={en ? "Question image" : "题目原图"} className={zoom ? "w-[200%] max-w-none" : "mx-auto max-h-[40dvh] w-full object-contain"} />
+    </div>
+  </figure>;
+}
+
 function PhotoImport({ file, guest, en, onUse, disabled }: {
   file: File; guest: boolean; en: boolean; onUse: (text: string) => void; disabled: boolean;
 }) {
-  const [url, setUrl] = useState("");
   const [error, setError] = useState("");
   const [source, setSource] = useState<{ id: string; version: number }>();
   const [uploading, setUploading] = useState(false);
@@ -56,11 +86,7 @@ function PhotoImport({ file, guest, en, onUse, disabled }: {
       refreshTicket: (id, identity, signal) => api.refreshUploadTicket(id, identity, signal),
     });
   }, []);
-  useEffect(() => {
-    const href = URL.createObjectURL(file);
-    setUrl(href);
-    return () => { URL.revokeObjectURL(href); running.current?.abort(); };
-  }, [file]);
+  useEffect(() => () => running.current?.abort(), [file]);
   useEffect(() => {
     if (guest) return;
     const controller = new AbortController();
@@ -108,7 +134,7 @@ function PhotoImport({ file, guest, en, onUse, disabled }: {
   }
 
   return <div className="space-y-2 px-4 pt-3 text-sm">
-    {url && <img src={url} alt={en ? "Question image" : "题目原图"} className="max-h-72 w-full object-contain" />}
+    <HandoutImage file={file} en={en} />
     {!guest && (recognition === "unavailable" || recognition === "unknown") &&
       <div className="flex flex-wrap items-center gap-x-2 text-text-2">
         <span role="status">{recognition === "unavailable"
@@ -171,13 +197,59 @@ function FileChoice({ camera = false, en, disabled, onPick }: {
   </label>;
 }
 
-export function HandoutSource({ en, guest, value, fileName, busy, onEdit, onFile, onReading, onError }: Props) {
+export function HandoutSource({ en, guest, value, fileName, busy, onEdit, onFile, onImage, onPicking, onReading, onError }: Props) {
   const field = useRef<HTMLTextAreaElement>(null);
+  const pageNumber = useRef<HTMLInputElement>(null);
+  const [editTable, setEditTable] = useState(false);
+  const table = /\.tsv$/i.test(fileName);
+  const seq = useRef(0);
   const [photo, setPhoto] = useState<{ file: File; compressed: boolean }>();
+  const [pdfPick, setPdfPick] = useState<{ file: File; pageCount: number; draft: string; page?: number; image?: File; scan?: boolean }>();
+  const pageEdits = useRef(new Map<number, string>());
+  const [editingPage, setEditingPage] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [reading, setReading] = useState(false);
   const noteId = guest ? "try-handout-attachment" : "practice-handout-attachment";
   const attached = photo?.file.name ?? fileName;
+  const selectedImage = photo?.file ?? pdfPick?.image;
+  const label = attached + (pdfPick?.page
+    ? (en ? ` · p. ${pdfPick.page} of ${pdfPick.pageCount}` : ` · 第 ${pdfPick.page} 页（共 ${pdfPick.pageCount} 页）`) : "");
+  useEffect(() => { onImage?.(selectedImage && { file: selectedImage, label }); }, [onImage, selectedImage, label]);
+  useEffect(() => {
+    onPicking(editingPage);
+    if (editingPage) { pageNumber.current?.focus(); pageNumber.current?.select(); }
+  }, [editingPage, onPicking]);
+  useEffect(() => () => { seq.current++; }, []);
+
+  async function loadPdf(file: File, page?: number) {
+    const id = ++seq.current;
+    onError(null); setReading(true); onReading(true);
+    try {
+      const res = await (await import("./handout-pdf")).readHandoutPdf(file, en, page);
+      if (seq.current !== id) return;
+      if (res.error !== undefined) {
+        if (res.needsPage && res.pageCount) {
+          const count = res.pageCount;
+          setPdfPick(p => p?.file === file ? { ...p, pageCount: count, draft: page ? String(page) : p.draft } : { file, pageCount: count, draft: String(page ?? 1) });
+          setEditingPage(true);
+        }
+        onError(res.error || null); return;
+      }
+      setPdfPick({ file, pageCount: res.pageCount, draft: String(res.page ?? 1), page: res.page,
+        image: res.image, scan: !res.text });
+      setEditingPage(false);
+      onFile(file.name, pageEdits.current.get(res.page ?? 0) ?? res.text);
+    } catch {
+      if (seq.current === id) onError(en ? "Can't read this PDF. Paste a screenshot or its text." : "没能读取这份 PDF，请粘贴文字或题目截图。");
+    } finally { if (seq.current === id) { setReading(false); onReading(false); } }
+  }
+  async function submitPage() {
+    if (!pdfPick || busy || reading) return;
+    const n = Number(pdfPick.draft.trim());
+    if (!Number.isInteger(n) || n < 1 || n > pdfPick.pageCount) { onError(en ? `Choose a page from 1 to ${pdfPick.pageCount}.` : `请选择第 1 到 ${pdfPick.pageCount} 页。`); return; }
+    if (attached) pageEdits.current.set(pdfPick.page ?? 0, value);
+    await loadPdf(pdfPick.file, n);
+  }
 
   async function add(files: FileList) {
     const file = files[0];
@@ -195,6 +267,9 @@ export function HandoutSource({ en, guest, value, fileName, busy, onEdit, onFile
       onError(en ? "Choose a nonempty file. JPG and PDF up to 20 MB, PNG and WebP up to 8 MB, text up to 20,000 characters."
         : "请选择非空文件。JPG 和 PDF 最多 20 MB，PNG 和 WebP 最多 8 MB，文本最多 2 万字。"); return;
     }
+    pageEdits.current.clear(); setPdfPick(undefined); setEditingPage(false); setEditTable(false);
+    if (pdf) { await loadPdf(file); return; }
+    const id = ++seq.current;
     setReading(true); onReading(true);
     try {
       if (image) {
@@ -213,15 +288,11 @@ export function HandoutSource({ en, guest, value, fileName, busy, onEdit, onFile
         const preview = new Image();
         preview.src = URL.createObjectURL(selected);
         try { await preview.decode(); } finally { URL.revokeObjectURL(preview.src); }
-        setPhoto({ file: selected, compressed: selected !== file });
+        if (seq.current === id) setPhoto({ file: selected, compressed: selected !== file });
         return;
       }
-      let text: string;
-      if (pdf) {
-        const result = await (await import("./handout-pdf")).readHandoutPdf(file, en);
-        if (result.error !== undefined) { onError(result.error); return; }
-        text = result.text;
-      } else text = await file.text();
+      const text = await file.text();
+      if (seq.current !== id) return;
       if (text.includes("\0") || text.includes("\uFFFD") || !text.trim()) throw new Error();
       if (text.length > 20_000) { onError(en ? "Split the text into sections of up to 20,000 characters." : "请将原文分段，每次最多 2 万字。"); return; }
       if (/\.tsv$/i.test(file.name) && !/^\s*(?:题面|题干|问题|question)\s*\t/i.test(text)) {
@@ -229,10 +300,9 @@ export function HandoutSource({ en, guest, value, fileName, busy, onEdit, onFile
       }
       onFile(file.name, text);
     } catch {
-      onError(image ? (en ? "Can't open this image. Try another." : "没能打开这张图，请换一张。")
-        : pdf ? (en ? "Can't read this PDF. Paste a screenshot or its text." : "没能读取这份 PDF，请粘贴文字或题目截图。")
+      if (seq.current === id) onError(image ? (en ? "Can't open this image. Try another." : "没能打开这张图，请换一张。")
         : (en ? "Choose a readable UTF-8 text file." : "没能读取题目，请检查文件是否为 UTF-8 文本。"));
-    } finally { setReading(false); onReading(false); }
+    } finally { if (seq.current === id) { setReading(false); onReading(false); } }
   }
 
   return <div onDragOver={event => {
@@ -249,19 +319,39 @@ export function HandoutSource({ en, guest, value, fileName, busy, onEdit, onFile
     {photo?.compressed && <p role="status" className="px-4 pt-3 text-sm text-text-2">
       {en ? "Resized on this device. Saving keeps the copy shown below." : "照片已在本机压缩，保存时会使用下方预览图。"}
     </p>}
-    {photo && <PhotoImport file={photo.file} guest={guest} en={en} disabled={busy}
+    {pdfPick?.image && !pdfPick.scan && <div className="px-3"><HandoutImage file={pdfPick.image} en={en} /></div>}
+    {pdfPick?.scan && <p role="status" className="px-4 pt-3 text-sm leading-6 text-text-2">
+      {en ? "This page needs transcription. Copy the question below, including labels from the figure."
+        : "这页需要手动核对。请在下方补写题目，包括图中的已知量。"}
+    </p>}
+    {selectedImage && (photo || pdfPick?.scan) && <PhotoImport key={pdfPick?.page ?? attached} file={selectedImage} guest={guest} en={en} disabled={busy}
       onUse={stem => { onEdit(value.trim() ? value.trimEnd() + "\n" + stem : stem); field.current?.focus(); }} />}
-    <textarea ref={field} rows={photo ? 3 : 5} aria-label={en ? "Questions or handout" : "题目或讲义原文"}
-      aria-describedby={noteId} value={value} onChange={e => onEdit(e.target.value)}
-      placeholder={en ? "Paste text or a screenshot here. Start each question on a new line." : "粘贴题目或截图，每道题另起一行。"}
-      className="block w-full resize-y rounded-card bg-transparent px-4 py-3 text-base leading-relaxed text-text placeholder:text-text-2 focus:outline-none" />
-    <div className="mx-3 flex min-h-14 flex-wrap items-center gap-x-3 border-t border-line py-1 text-sm">
+    {table && <div className="flex flex-wrap items-center justify-between gap-x-2 px-4 py-2 text-sm">
+      <span className="text-text-2">{editTable ? (en ? "Answers visible" : "原表包含答案和解析")
+        : (en ? "Answer key hidden. Preview the questions below." : "已遮住答案列，可直接预览题目。")}</span>
+      <button type="button" className="min-h-11 text-studio-pine underline underline-offset-2" aria-expanded={editTable}
+        onClick={() => setEditTable(!editTable)}>
+        {editTable ? (en ? "Hide table" : "收起原表") : (en ? "Edit table with answers" : "编辑原表（含答案）")}
+      </button>
+    </div>}
+    <div className="mx-3 flex min-h-14 flex-wrap items-center gap-x-3 border-b border-line py-1 text-sm">
       {attached ? <>
         <span id={noteId} className="min-w-0 flex-1 break-all text-text-2">{attached}
-          {fileName && (en ? " · Check formulas before previewing." : " · 请先核对题目和公式")}</span>
-        <button type="button" onClick={() => { setPhoto(undefined); if (fileName) onFile("", ""); onError(null); field.current?.focus(); }}
+          {pdfPick && (pdfPick.page
+            ? (en ? ` · p. ${pdfPick.page} / ${pdfPick.pageCount}` : ` · 第 ${pdfPick.page} / ${pdfPick.pageCount} 页`)
+            : pdfPick.pageCount > 1 ? (en ? ` · ${pdfPick.pageCount} pages` : ` · 共 ${pdfPick.pageCount} 页`) : "")}
+          {pdfPick && (en ? " · Check formulas and figures." : " · 请核对公式和图中条件")}</span>
+        {pdfPick && pdfPick.pageCount > 1 && <button type="button" disabled={busy || reading}
+          onClick={() => { setPdfPick(p => p && { ...p, draft: String(p.page ?? 1) }); setEditingPage(v => !v); onError(null); }}
+          className="inline-flex min-h-11 items-center text-studio-pine underline underline-offset-2">
+          {pdfPick.page ? (en ? "Change page" : "改页码") : (en ? "Pick page" : "选页")}</button>}
+        <button type="button" disabled={busy || reading} onClick={() => { seq.current++; setPhoto(undefined); setPdfPick(undefined); setEditingPage(false); if (fileName) onFile("", ""); onError(null); field.current?.focus(); }}
           className="inline-flex min-h-11 items-center gap-1 text-studio-pine"><X size={16} aria-hidden />
           {en ? "Remove file" : "移除文件"}</button>
+      </> : pdfPick ? <>
+        <span id={noteId} className="min-w-0 flex-1 break-all text-text-2 tabular-nums">
+          {pdfPick.file.name} · {en ? `${pdfPick.pageCount} pages` : `共 ${pdfPick.pageCount} 页`}
+        </span>
       </> : <>
         <FileChoice en={en} disabled={busy || reading} onPick={add} />
         <FileChoice camera en={en} disabled={busy || reading} onPick={add} />
@@ -274,5 +364,29 @@ export function HandoutSource({ en, guest, value, fileName, busy, onEdit, onFile
         </span>
       </>}
     </div>
+    {pdfPick && (editingPage || !attached) && (
+      <div className="mx-3 flex flex-wrap items-center gap-2 border-t border-line py-2 text-sm text-text-2">
+        <label className="inline-flex items-center gap-2">
+          <span>{en ? "Page" : "页码"}</span>
+          <input ref={pageNumber} type="number" min={1} max={pdfPick.pageCount} inputMode="numeric" disabled={busy || reading}
+            aria-label={en ? "PDF page number" : "PDF 页码"} value={pdfPick.draft}
+            onChange={e => { e.stopPropagation(); const draft = e.currentTarget.value; setPdfPick(p => p && { ...p, draft }); }}
+            onKeyDown={e => { if (e.key === "Enter") { e.preventDefault(); void submitPage(); } }}
+            className="min-h-11 w-20 rounded-ctl border border-line bg-studio-paper px-2.5 text-base tabular-nums text-text focus:border-studio-pine focus:outline-none" />
+          <span className="tabular-nums">/ {pdfPick.pageCount}</span>
+        </label>
+        <button type="button" disabled={busy || reading} onClick={() => void submitPage()}
+          className="inline-flex min-h-11 items-center rounded-ctl bg-studio-pine px-3 font-medium text-studio-on-pine disabled:opacity-50">
+          {reading ? (en ? "Reading…" : "读取中…") : (en ? "Read page" : "读取此页")}</button>
+        <button type="button" disabled={busy || reading} onClick={() => {
+          seq.current++; setEditingPage(false); if (!attached) setPdfPick(undefined); onError(null); field.current?.focus();
+        }} className="inline-flex min-h-11 items-center px-2 text-text-2 hover:text-text">
+          {en ? "Cancel" : "取消"}</button>
+      </div>
+    )}
+    {(!table || editTable) && <textarea ref={field} rows={selectedImage ? 3 : 4} aria-label={en ? "Questions or handout" : "题目或讲义原文"}
+      aria-describedby={noteId} value={value} onChange={e => onEdit(e.target.value)}
+      placeholder={en ? "Paste a question or screenshot, or check the text from your file." : "在这里贴题、粘贴截图，或核对从讲义读出的原文。"}
+      className="block w-full resize-y rounded-card bg-transparent px-4 py-3 text-base leading-relaxed text-text placeholder:text-text-2 focus:outline-none" />}
   </div>;
 }

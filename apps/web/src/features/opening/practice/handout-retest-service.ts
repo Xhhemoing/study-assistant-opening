@@ -5,7 +5,7 @@ import { z } from "zod";
 import { tryResolveMath1TutorContext } from "./math1-cloud-service";
 import { recordCoverageGaps } from "../public-try/partner-cohort";
 import {
-  compileAndSealExamPack, gradeCompiledExamItem, matchesPlan, openCompiledVariant, readHandout, sealHandout, variantReceipt,
+  challengeKey, compileAndSealExamPack, gradeCompiledExamItem, matchesPlan, openCompiledVariant, readHandout, sealHandout, variantReceipt,
 } from "./exam-pack-vault-service";
 
 const packId = z.string().min(1).max(80);
@@ -30,6 +30,7 @@ export const handoutActions = [
     action: z.literal("grade_compiled_item"), packId, itemId, vaultToken, title: title.optional(),
     capability: z.enum(["step_verifiable", "final_only", "unverified_refused"]),
     userAnswer: z.string().max(8000), assisted: z.boolean().optional(), revealSpoiler: z.boolean().optional(),
+    firstSight: z.boolean().optional(),
   }).strict(),
   z.object({
     action: z.literal("sync_handout_retests"),
@@ -86,7 +87,7 @@ export async function handoutAction(request: Request, data: HandoutAction) {
       }
     }
     const rows = await queue.outstanding();
-    return reply({ ...(migrated.size ? { migrated: [...migrated] } : {}), retests: rows.map(({ dueAt, ...row }) => ({
+    return reply({ history: await queue.recentResults(), ...(migrated.size ? { migrated: [...migrated] } : {}), retests: rows.map(({ dueAt, ...row }) => ({
       ...row, plan: { dueAt, receipt: variantReceipt(row.packId, row.itemId, dueAt, owner), synced: true },
     })) });
   }
@@ -100,7 +101,11 @@ export async function handoutAction(request: Request, data: HandoutAction) {
   if (!graded.ok) return reply({ error: graded.error, code: graded.code }, 400);
   if (queue && graded.variantPlan) {
     const source = readHandout(data.packId, data.vaultToken, owner)![data.itemId]!;
+    const later = source.variants![1];
     const dueAt = await queue.schedule({
+      ...(later.check && data.vaultToken.startsWith("acct.") ? {
+        change: { key: challengeKey(later.prompt), sourceAssisted: !!data.assisted },
+      } : {}),
       packId: data.packId, itemId: data.itemId, title: data.title || "讲义", dueAt: graded.variantPlan.dueAt,
       vaultToken: sealHandout(data.packId, { [data.itemId]: source }, owner),
     });
@@ -110,7 +115,13 @@ export async function handoutAction(request: Request, data: HandoutAction) {
   if (queue && graded.verified && data.itemId.endsWith("-retest") && data.vaultToken.startsWith("acct.")) {
     const packId = data.packId.slice(0, -data.itemId.length - 1);
     const itemId = data.itemId.slice(0, -"-retest".length);
-    await queue.record({ packId, itemId }, data.assisted || data.revealSpoiler ? "assisted" : graded.correct ? "complete" : "retry");
+    const state = data.assisted || data.revealSpoiler ? "assisted" : graded.correct ? "complete" : "retry";
+    const key = readHandout(data.packId, data.vaultToken, owner)?.[data.itemId]?.transferKey;
+    if (key) {
+      const firstResult = await queue.recordChange({ packId, itemId }, key, state, data.firstSight === true);
+      return reply({ result: { ...graded, firstResult } });
+    }
+    await queue.record({ packId, itemId }, state);
   }
   return reply({ result: graded });
 }

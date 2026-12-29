@@ -58,6 +58,20 @@ def test_explicit_ocr_pins_all_local_paths(monkeypatch, tmp_path):
     assert options.ocr_options.rapidocr_params['Global.log_level'] == 'critical'
 
 
+def test_only_single_raster_segments_use_full_page_ocr(tmp_path):
+    import pypdfium2 as pdfium
+    from PIL import Image
+
+    scan, mixed = tmp_path / "scan.pdf", tmp_path / "mixed.pdf"
+    Image.new("RGB", (420, 180), "white").save(scan)
+    with pdfium.PdfDocument(scan) as doc:
+        doc.new_page(420, 180).close()
+        doc.save(mixed)
+    assert cli.single_image_pages(mixed, (1, 1))
+    assert not cli.single_image_pages(mixed, (1, 2))
+    assert not cli.single_image_pages(mixed, (2, 2))
+
+
 def test_table_body_is_kept_on_its_physical_page():
     doc = document('caption')
     doc.tables = [SimpleNamespace(prov=[SimpleNamespace(page_no=1)], export_to_markdown=lambda **_: '| x | y |\n| 1 | 2 |')]

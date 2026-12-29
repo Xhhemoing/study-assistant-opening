@@ -133,6 +133,12 @@ it("redirects logged-in learners away from the guest /try?studio=1 5-tab clone i
   for (const params of [{ import: "1" }, { studio: "1", import: "1" }, { studio: "1" }]) {
     const guest = await PublicTryPage({ searchParams: Promise.resolve(params) });
     expect(guest.props).toMatchObject({ initialStageMode: "import", useHeavyStudio: false });
+    const desk = renderToStaticMarkup(guest);
+    expect(desk).toContain('data-testid="handout-desk"');
+    expect(desk).toContain("我的书桌");
+    expect(desk).toContain('data-testid="try-studio-auth-link"');
+    expect(desk).not.toMatch(/今天想练什么|其他学习方式|data-testid="public-top-bar"/);
+    expect(desk).toContain("试练两题");
   }
 });
 

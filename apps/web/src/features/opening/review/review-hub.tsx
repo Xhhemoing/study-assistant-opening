@@ -49,7 +49,7 @@ function ReviewTaskList({ items, upcoming = false }: { items: ReviewTask[]; upco
   const objectHref = useConversationObjectHref();
   return <ul className="divide-y divide-line border-t border-line">{items.map(({ task, kind, href, availableAt }) => <li key={task.id} className="flex flex-wrap items-center justify-between gap-4 py-3.5 transition-colors duration-150 hover:bg-studio-well/50">
     <div className="min-w-0 flex-1 space-y-1"><p className="text-xs tabular-nums text-text-2">{kind === "retest" ? "已安排复测" : "补强练习"} · 约 {task.minutes} 分钟</p><h3 className="break-words text-[15px] font-medium text-text">{task.title}</h3>{task.skillLabel || task.retest?.skillLabel ? <p className="text-xs text-text-2">{task.retest?.skillLabel ?? task.skillLabel}</p> : null}{upcoming && availableAt ? <p className="text-xs tabular-nums text-text-3">最早开始：{new Date(availableAt).toLocaleString("zh-CN")}</p> : null}</div>
-    {!href ? <span className="text-xs text-text-2">课程关联不可用，请到今天查看任务</span> : upcoming ? <span className="rounded-[6px] bg-studio-well px-2.5 py-1 text-xs text-text-2">尚未到时间</span> : <Link className="inline-flex min-h-9 items-center rounded-[10px] bg-studio-pine px-3.5 text-xs font-medium text-studio-on-pine transition-opacity hover:opacity-90" href={objectHref(href)}>{kind === "retest" ? "开始复测" : "开始补强"}</Link>}
+    {!href ? <span className="text-xs text-text-2">课程关联不可用，请到今天查看任务</span> : upcoming ? <span className="rounded-[6px] bg-studio-well px-2.5 py-1 text-xs text-text-2">尚未到时间</span> : <Link className="inline-flex min-h-11 items-center rounded-[10px] bg-studio-pine px-3.5 text-xs font-medium text-studio-on-pine transition-opacity hover:opacity-90" href={objectHref(href)}>{kind === "retest" ? "开始复测" : "开始补强"}</Link>}
   </li>)}</ul>;
 }
 
@@ -369,8 +369,8 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
   const retestReadyCount = (groups?.ready.filter(i => i.kind === "retest").length ?? 0) + (handouts?.ready ?? 0) + paperReady;
   const retestUpcomingCount = (groups?.upcoming.filter(i => i.kind === "retest").length ?? 0) + (handouts?.upcoming ?? 0) + papers.length - paperReady;
 
-  const pinePrimary = "inline-flex min-h-10 items-center justify-center rounded-[10px] bg-studio-pine px-4 text-sm font-medium text-studio-on-pine transition-opacity hover:opacity-90 disabled:pointer-events-none disabled:opacity-45";
-  const cleanSecondary = "inline-flex min-h-10 items-center justify-center rounded-[10px] border border-line bg-surface px-4 text-sm font-medium text-text transition-colors hover:border-studio-pine/45 hover:bg-studio-pine-soft/45 hover:text-studio-pine disabled:pointer-events-none disabled:opacity-45";
+  const pinePrimary = "inline-flex min-h-11 items-center justify-center rounded-[10px] bg-studio-pine px-4 text-sm font-medium text-studio-on-pine transition-opacity hover:opacity-90 disabled:pointer-events-none disabled:opacity-45";
+  const cleanSecondary = "inline-flex min-h-11 items-center justify-center rounded-[10px] border border-line bg-surface px-4 text-sm font-medium text-text transition-colors hover:border-studio-pine/45 hover:bg-studio-pine-soft/45 hover:text-studio-pine disabled:pointer-events-none disabled:opacity-45";
 
   return <section className="flex h-full min-h-0 flex-col bg-bg text-text">
     <PageHeader title="复习" action={<Link className={cleanSecondary} href="/opening/practice?import=1">
@@ -569,12 +569,12 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
               {locale === "en" ? "Add to calendar" : "加入日历"}</button>}
         </div>)}
       </section>}
-      {owner && <div hidden={!showHandouts || !hasHandouts}>
+      {owner && <div hidden={!showHandouts}>
         <Math1ImportedRetests key={owner} locale={locale} onQueueChange={setHandouts}
           backLabel={locale === "en" ? "Back to handout retests" : "返回讲义复测"} />
       </div>}
       {(showHandouts || tab === "reinforcement") && !(showHandouts && hasHandouts && groups && !ready.length && !upcoming.length && !unavailable.length) ? <section className="space-y-4" aria-labelledby="review-tasks-heading">
-        <div className="flex flex-wrap items-center justify-between gap-3"><h2 id="review-tasks-heading" className="font-serif text-[20px] font-semibold text-text">{tab === "retests" ? "待复测" : tab === "reinforcement" ? "补强练习" : "复测与补强"}</h2><button type="button" className="text-xs font-medium text-studio-pine hover:underline disabled:opacity-45" onClick={() => setRevision(value => value + 1)} disabled={!sources}>刷新队列</button></div>
+        <div className="flex flex-wrap items-center justify-between gap-3"><h2 id="review-tasks-heading" className="font-serif text-[20px] font-semibold text-text">{tab === "retests" ? "待复测" : tab === "reinforcement" ? "补强练习" : "复测与补强"}</h2><button type="button" className="min-h-11 px-2 text-sm font-medium text-studio-pine hover:underline disabled:opacity-45" onClick={() => setRevision(value => value + 1)} disabled={!sources}>刷新队列</button></div>
         {!sources ? <LoadingRows label="正在读取复习任务…" /> : sources.tasks.kind === "error" ? <LoadError message={`复习任务读取失败：${sources.tasks.message}`} onRetry={() => setRevision(value => value + 1)} /> : <>
           {ready.length ? <ReviewTaskList items={ready} /> : showHandouts && hasHandouts ? null : tab === "all" ? <p className="text-sm text-text-2">{upcoming.length ? "复测与补强到时间后出现在这里。" : "暂时没有复测或补强。"}</p> : <EmptyState title="当前没有可开始的任务" description={upcoming.length ? "接下来的任务到时间后出现在这里。" : undefined} />}
           {upcoming.length ? <section className="space-y-3"><h3 className="text-sm font-semibold tabular-nums text-text">接下来 · {upcoming.length}</h3><ReviewTaskList items={upcoming} upcoming /></section> : null}

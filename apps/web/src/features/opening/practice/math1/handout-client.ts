@@ -26,6 +26,11 @@ const retest = z.object({
   retest: z.enum(["ready", "retry", "assisted"]),
 });
 export type HandoutRow = z.infer<typeof retest> & { vaultToken?: string };
+const firstAttempt = z.object({
+  itemId: z.string(), title: z.string(), firstAt: z.string(), sourceAssisted: z.boolean(),
+  result: z.enum(["independent", "assisted", "missed", "practice"]),
+});
+export type FirstAttempt = z.infer<typeof firstAttempt>;
 
 export async function fetchHandoutRetests(local: HandoutRow[], signal: AbortSignal) {
   const legacy = new Map<string, {
@@ -48,5 +53,6 @@ export async function fetchHandoutRetests(local: HandoutRow[], signal: AbortSign
   });
   if (response.status === 401 || response.status === 403) return null;
   if (!response.ok) throw new Error("Handout retests unavailable");
-  return z.object({ retests: z.array(retest), migrated: z.array(z.string()).optional() }).parse(await response.json());
+  return z.object({ retests: z.array(retest), history: z.array(firstAttempt).default([]),
+    migrated: z.array(z.string()).optional() }).parse(await response.json());
 }
