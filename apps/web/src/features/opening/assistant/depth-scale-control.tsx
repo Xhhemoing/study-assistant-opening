@@ -1,7 +1,8 @@
 "use client";
 
 import { SlidersHorizontal } from "lucide-react";
-import { useState, useSyncExternalStore } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
+import type { StudyDepth } from "../practice/v19/stage-types";
 
 export type StudyDepthLevel = 1 | 2 | 3 | 4 | 5;
 
@@ -60,7 +61,14 @@ export const STUDY_DEPTH_LEVELS: readonly StudyDepthSpec[] = [
 const STORAGE_KEY = "aistudy:study-depth:v1";
 const listeners = new Set<() => void>();
 let cachedDepth: StudyDepthLevel = 2;
-let hydrated = false;
+
+const levels = { shallow: 1, standard: 3, deep: 4 } as const;
+export function practiceDepth(level: StudyDepthLevel): StudyDepth {
+  return level === 1 ? "shallow" : level >= 4 ? "deep" : "standard";
+}
+export function selectPracticeDepth(depth: StudyDepth) {
+  if (practiceDepth(readDepth()) !== depth) setStudyDepthLevel(levels[depth]);
+}
 
 function parseDepth(raw: string | null): StudyDepthLevel {
   const num = Number(raw);
@@ -69,20 +77,21 @@ function parseDepth(raw: string | null): StudyDepthLevel {
 }
 
 function readDepth(): StudyDepthLevel {
-  if (!hydrated && typeof window !== "undefined") {
-    hydrated = true;
+  if (typeof window !== "undefined") {
     try {
-      cachedDepth = parseDepth(window.localStorage.getItem(STORAGE_KEY));
+      const current = window.localStorage.getItem(STORAGE_KEY);
+      if (current !== null) return parseDepth(current);
+      const old = window.localStorage.getItem("aistudy.study_depth.v1");
+      return old === "shallow" || old === "standard" || old === "deep" ? levels[old] : 2;
     } catch {
-      cachedDepth = 2;
+      return cachedDepth;
     }
   }
   return cachedDepth;
 }
 
 export function setStudyDepthLevel(next: StudyDepthLevel): void {
-  if (cachedDepth === next && hydrated) return;
-  hydrated = true;
+  if (typeof window === "undefined") return;
   cachedDepth = next;
   try {
     window.localStorage.setItem(STORAGE_KEY, String(next));
@@ -92,17 +101,20 @@ export function setStudyDepthLevel(next: StudyDepthLevel): void {
   listeners.forEach(listener => listener());
 }
 
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  const sync = (event: StorageEvent) => {
+    if (event.key === STORAGE_KEY || event.key === null) listener();
+  };
+  window.addEventListener("storage", sync);
+  return () => {
+    window.removeEventListener("storage", sync);
+    listeners.delete(listener);
+  };
+}
+
 export function useStudyDepthLevel(): [StudyDepthLevel, (next: StudyDepthLevel) => void] {
-  const level = useSyncExternalStore(
-    callback => {
-      listeners.add(callback);
-      return () => {
-        listeners.delete(callback);
-      };
-    },
-    readDepth,
-    () => 2 as StudyDepthLevel,
-  );
+  const level = useSyncExternalStore(subscribe, readDepth, () => 2 as StudyDepthLevel);
   return [level, setStudyDepthLevel];
 }
 
@@ -110,10 +122,6 @@ export function getStudyDepthSpec(level: StudyDepthLevel): StudyDepthSpec {
   return STUDY_DEPTH_LEVELS[level - 1] ?? STUDY_DEPTH_LEVELS[1]!;
 }
 
-/**
- * L1-L5 讲解详略滑杆（对照 xueye-studio.html `.scaleUI`）：
- * 跨 AI 助手与课程学习页共享详略档位，支持滑杆拖动与点击分档按钮。
- */
 export function DepthScaleControl({
   level: controlledLevel,
   onChange,
@@ -137,7 +145,7 @@ export function DepthScaleControl({
   return (
     <div
       data-depth-scale={level}
-      className={`rounded-[12px] bg-studio-well/80 px-4 py-3 ${className}`}
+      className={`rounded-[12px] bg-studio-well/80 px-2 py-3 ${className}`}
     >
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs text-text-2">{locale === "en" ? "Explanation depth" : "讲解详略"}</span>
@@ -145,17 +153,7 @@ export function DepthScaleControl({
           L{level} {locale === "en" ? spec.enLabel : spec.label}
         </strong>
       </div>
-      <input
-        type="range"
-        min={1}
-        max={5}
-        step={1}
-        value={level}
-        aria-label={locale === "en" ? "Explanation depth L1 to L5" : "讲解详略 L1 至 L5"}
-        onChange={event => handleSelect(parseDepth(event.target.value))}
-        className="mt-1.5 block h-6 w-full cursor-ew-resize accent-studio-pine"
-      />
-      <div className="mt-0.5 flex items-center justify-between gap-1">
+      <div role="group" aria-label={locale === "en" ? "Explanation depth" : "讲解详略"} className="mt-2 grid grid-cols-5">
         {STUDY_DEPTH_LEVELS.map(item => {
           const active = item.level === level;
           return (
@@ -164,12 +162,13 @@ export function DepthScaleControl({
               type="button"
               aria-pressed={active}
               onClick={() => handleSelect(item.level)}
-              className={`min-h-7 rounded-ctl px-1.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring ${
+              className={`min-h-11 rounded-ctl text-xs focus-visible:outline-2 focus-visible:outline-focus-ring ${
                 active
-                  ? "font-semibold text-studio-pine"
+                  ? "bg-studio-pine font-semibold text-studio-on-pine"
                   : "text-text-2 hover:bg-surface/70 hover:text-text"
               }`}
             >
+              <span className="block font-medium tabular-nums">L{item.level}</span>
               {locale === "en" ? item.enLabel : item.label}
             </button>
           );
@@ -182,9 +181,6 @@ export function DepthScaleControl({
   );
 }
 
-/**
- * 紧凑型 L1-L5 详略入口（用于 AI 助手输入条与课堂顶条），按需展开滑杆。
- */
 export function DepthScalePopover({
   locale = "zh",
   onApplyPrompt,
@@ -195,17 +191,30 @@ export function DepthScalePopover({
   disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [position, setPosition] = useState({ alignRight: false, above: false });
+  function close() {
+    setOpen(false);
+    trigger.current?.focus({ preventScroll: true });
+  }
   const [level] = useStudyDepthLevel();
   const spec = getStudyDepthSpec(level);
 
   return (
-    <div className="relative">
+    <div className="relative" onKeyDown={event => {
+      if (open && event.key === "Escape") { event.stopPropagation(); close(); }
+    }} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}>
       <button
+        ref={trigger}
         type="button"
         disabled={disabled}
         aria-expanded={open}
         aria-label={locale === "en" ? `Explanation depth L${level}` : `调整讲解详略，当前 L${level} ${spec.label}`}
-        onClick={() => setOpen(value => !value)}
+        onClick={event => {
+          const rect = event.currentTarget.getBoundingClientRect();
+          setPosition({ alignRight: rect.left > window.innerWidth / 2, above: rect.top > window.innerHeight / 2 });
+          setOpen(value => !value);
+        }}
         className="inline-flex min-h-11 items-center gap-1.5 rounded-ctl px-2.5 text-xs font-medium text-text-2 transition-colors hover:bg-studio-well hover:text-studio-pine focus-visible:outline-2 focus-visible:outline-focus-ring disabled:opacity-50"
       >
         <SlidersHorizontal size={14} aria-hidden="true" className="text-studio-pine" />
@@ -217,7 +226,7 @@ export function DepthScalePopover({
         <div
           role="region"
           aria-label={locale === "en" ? "Depth scale" : "讲解详略调节"}
-          className="absolute bottom-full left-0 z-30 mb-2 w-72 max-w-[calc(100vw-2rem)] rounded-[14px] border border-line bg-surface p-3 shadow-overlay"
+          className={`fixed inset-x-3 bottom-4 z-30 mx-auto max-h-[62dvh] max-w-[304px] overflow-y-auto rounded-[14px] border border-line bg-surface p-2 shadow-overlay sm:absolute sm:w-[304px] ${position.above ? "sm:bottom-full sm:mb-2" : "sm:top-full sm:bottom-auto sm:mt-2"} ${position.alignRight ? "sm:right-0 sm:left-auto" : "sm:left-0 sm:right-auto"}`}
         >
           <DepthScaleControl locale={locale} />
           <div className="mt-2.5 flex items-center justify-between gap-2">
@@ -227,17 +236,17 @@ export function DepthScalePopover({
                 disabled={disabled}
                 onClick={() => {
                   onApplyPrompt(spec.promptHint);
-                  setOpen(false);
+                  close();
                 }}
-                className="inline-flex min-h-8 items-center rounded-pill bg-studio-pine px-3 text-xs font-medium text-studio-on-pine hover:opacity-90 disabled:opacity-50"
+                className="inline-flex min-h-11 items-center rounded-pill bg-studio-pine px-3 text-xs font-medium text-studio-on-pine hover:opacity-90 disabled:opacity-50"
               >
                 {locale === "en" ? "Use this depth" : "按此详略提问"}
               </button>
             ) : <span />}
             <button
               type="button"
-              onClick={() => setOpen(false)}
-              className="inline-flex min-h-8 items-center rounded-pill px-2.5 text-xs text-text-2 hover:bg-studio-well hover:text-text"
+              onClick={close}
+              className="inline-flex min-h-11 items-center rounded-pill px-2.5 text-xs text-text-2 hover:bg-studio-well hover:text-text"
             >
               {locale === "en" ? "Done" : "收起"}
             </button>

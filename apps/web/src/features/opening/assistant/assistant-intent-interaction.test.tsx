@@ -68,6 +68,10 @@ it("keeps an existing agent chat in one column until the learner opens materials
   expect(host.textContent).toContain("奇异值分解");
   expect(host.querySelector("[data-study-stage]")).toBeNull();
   expect(button("讲快点")).toBeUndefined();
+  await act(async () => button("遮住讲解，我来推").click());
+  expect(host.textContent).not.toContain("奇异值分解");
+  await act(async () => button("展开原讲解").click());
+  expect(host.textContent).toContain("奇异值分解");
   await act(async () => button("材料").click());
   expect(host.querySelector("[data-study-stage]")?.textContent).not.toContain("你好");
   await act(async () => button("收起材料").click());
@@ -152,6 +156,7 @@ it.each(["explain", "composer"] as const)("shares the send lock during source pr
 
 it.each([
   ["讲细点", "explain", "刚才的问题"],
+  ["直接推导，别反问", "explain", "不要反问"],
   ["自己试一道", "hint", "只给题目"],
   ["我没懂", "hint", "换个讲法"],
 ] as const)("%s sends once, preserves a written draft, and retries the same logical request", async (label, mode, request) => {
