@@ -35,7 +35,7 @@ def parser():
     return result
 
 
-def create_converter(allow_ocr=True):
+def create_converter(allow_ocr=True, *, scan_only=False):
     root = Path(__file__).resolve().parents[3]
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ.setdefault("HF_HOME", str(root / ".local" / "hf-home"))
@@ -56,7 +56,7 @@ def create_converter(allow_ocr=True):
     options.layout_options.keep_empty_clusters = True
     ocr_dir = os.environ.get("PARSER_OCR_MODEL_DIR")
     if allow_ocr and ocr_dir:
-        from docling.datamodel.pipeline_options import RapidOcrOptions
+        from docling.datamodel.pipeline_options import OcrMode, RapidOcrOptions
         from .ocr import local_models, model_params
         files = local_models(ocr_dir)
         params = model_params()
@@ -64,14 +64,18 @@ def create_converter(allow_ocr=True):
         options.ocr_options = RapidOcrOptions(backend="torch", lang=["ch"],
             det_model_path=str(files["det"]), cls_model_path=str(files["cls"]), rec_model_path=str(files["rec"]),
             rec_keys_path=str(files["keys"]), rapidocr_params=params)
+        if scan_only:
+            # Overlapping layout crops can split a sign from its operands and read a number twice.
+            options.ocr_options.mode = OcrMode.FULL_PAGE
+            options.ocr_options.scale = 2.0
     manifest = json.loads((Path(__file__).parents[1] / "model-manifest.json").read_text(encoding="utf-8"))
     layout = next(model for model in manifest["models"] if model["model"] == options.layout_options.model_spec.repo_id)
     options.layout_options.model_spec.revision = layout["revision"]
     return DocumentConverter(format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)})
 
 
-def convert(path: Path, timeout: float, page_range=None, *, allow_ocr=True):
-    converter = create_converter() if allow_ocr else create_converter(allow_ocr=False)
+def convert(path: Path, timeout: float, page_range=None, *, allow_ocr=True, scan_only=False):
+    converter = create_converter(allow_ocr=allow_ocr, scan_only=scan_only)
     box = {}
 
     def work():
@@ -102,6 +106,22 @@ def pdf_page_count(path):
         return len(document)
     finally:
         document.close()
+
+
+def single_image_pages(path, page_range):
+    """Keep native, mixed and multi-image pages on Docling's PDF-aware path."""
+    import pypdfium2 as pdfium
+    first, last = page_range
+    with pdfium.PdfDocument(path) as document:
+        for number in range(first, last + 1):
+            page = document[number - 1]
+            try:
+                objects = page.get_objects()
+                if not isinstance(next(objects, None), pdfium.PdfImage) or next(objects, None) is not None:
+                    return False
+            finally:
+                page.close()
+    return True
 
 
 def native_pdf_pages(path, limit, page_start, page_end):
@@ -196,7 +216,8 @@ def main(argv=None):
     try:
         if args.native_only and args.local_image_ocr:
             raise ValueError("native-only parsing cannot use local OCR")
-        if args.inspect_pdf or args.page_start is not None:
+        pdf_ocr = args.mime == PDF and not args.native_only and bool(os.environ.get("PARSER_OCR_MODEL_DIR"))
+        if args.inspect_pdf or args.page_start is not None or pdf_ocr:
             if args.mime != PDF:
                 raise ValueError("page inspection requires PDF")
             total = pdf_page_count(path)
@@ -205,7 +226,7 @@ def main(argv=None):
             if args.inspect_pdf:
                 print(json.dumps({"pageCount": total}))
                 return 0
-            if args.page_end > total:
+            if args.page_end is not None and args.page_end > total:
                 raise ValueError("page range exceeds PDF")
         if (args.native_only and args.mime == PDF) or args.local_image_ocr:
             pages = local_image_pages(path, args.timeout_seconds) if args.local_image_ocr else list(
@@ -218,6 +239,8 @@ def main(argv=None):
         page_range = (args.page_start, args.page_end) if args.page_start is not None else None
         if args.native_only:
             conversion = convert(path, args.timeout_seconds, page_range, allow_ocr=False)
+        elif pdf_ocr and single_image_pages(path, page_range or (1, total)):
+            conversion = convert(path, args.timeout_seconds, page_range, scan_only=True)
         else:
             conversion = convert(path, args.timeout_seconds, page_range) if page_range else convert(path, args.timeout_seconds)
         pages = []
