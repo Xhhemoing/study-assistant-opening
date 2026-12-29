@@ -33,7 +33,12 @@ test.describe("opening unified studio shell", () => {
         await expect(handout).toBeVisible();
         await expect(handout.locator('input[type="file"][capture="environment"]')).toHaveCount(1);
         await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(viewport.width);
-        await handout.getByRole("link", { name: "高数专项", exact: true }).click();
+        const desk = page.getByTestId("handout-desk");
+        await expect(desk.getByRole("heading", { level: 1, name: "我的书桌" })).toBeVisible();
+        await expect(page.getByText("今天想练什么？")).toHaveCount(0);
+        await expect(page.getByTestId("public-top-bar")).toHaveCount(0);
+        if (viewport.width < 768) await desk.getByText("书桌目录", { exact: true }).click();
+        await desk.getByRole("link", { name: "高数专项", exact: true }).click();
         await expect(page).toHaveURL(/\/opening\/practice\?discipline=math$/);
         await expect(page.getByTestId("unified-studio-shell")).toBeVisible();
         await expect(page.getByTestId("celestial-zoom-bar")).toBeVisible();
@@ -63,7 +68,9 @@ test.describe("opening unified studio shell", () => {
       await expect(page).toHaveURL(destination!);
       const handout = page.getByTestId("handout-practice");
       await expect(handout).toBeVisible();
-      await handout.getByRole("link", { name: "高数专项", exact: true }).click();
+      const desk = page.getByTestId("handout-desk");
+      await expect(desk.getByRole("navigation", { name: "书桌导航" })).toBeVisible();
+      await desk.getByRole("link", { name: "高数专项", exact: true }).click();
       await expect(page).toHaveURL(/\/opening\/practice\?discipline=math$/);
       await expect(page.getByTestId("unified-studio-shell")).toBeVisible();
       await expect(page.getByTestId("unified-sprint-surface")).toBeVisible();

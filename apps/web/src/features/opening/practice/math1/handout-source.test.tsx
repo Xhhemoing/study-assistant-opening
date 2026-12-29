@@ -72,6 +72,15 @@ it("keeps the pasted draft across invalid files, drop, edits, removal and ordina
   expect(fetch).not.toHaveBeenCalled();
 });
 
+it.each([true, false])("opens the desk with a working editor instead of the retired lobby (guest=%s)", async guest => {
+  await render(guest);
+  expect(host.querySelector("h1")?.textContent).toBe("我的书桌");
+  expect(host.textContent).not.toContain("今天想练什么");
+  expect(input().value).toBe(original);
+  expect(host.querySelector('a[href*="cs408"]')).not.toBeNull();
+  expect(host.querySelector('a[href="/opening/agent"]')).not.toBeNull();
+});
+
 it("shows an image locally without transmitting guest work and releases the preview on removal", async () => {
   await render();
   expect((await sendFiles("paste", new File(["x"], "photo.png", { type: "image/png" }))).defaultPrevented).toBe(true);

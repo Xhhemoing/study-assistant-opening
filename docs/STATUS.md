@@ -1,6 +1,6 @@
 # 学页项目状态 · 2026-12-29
 
-**还没有真人在 48 小时后独立做对新题的证据。** 两站已运行 [#635](https://github.com/Xhhemoing/study-assistant-opening/pull/635)。同站登录后从另一浏览器读回已验算成绩的流程在[云端隔离环境](research/2026-12-29-frontend-continuity.md)走通。未交草稿和原图仍有设备限制。
+**还没有真人在 48 小时后独立做对新题的证据。** 本轮基线为两站的 [#635](https://github.com/Xhhemoing/study-assistant-opening/pull/635)，导题与换条件复测的变更见 [#636](https://github.com/Xhhemoing/study-assistant-opening/pull/636)。同站登录后从另一浏览器读回已验算成绩的流程在[云端隔离环境](research/2026-12-29-frontend-continuity.md)走通。未交草稿和原图仍有设备限制。
 
 **期末复习试用版已在隔离环境验收。** 从[导题到复测的实际路径](research/2026-12-29-finals-priorities.md)可查看范围和[八题练习包](research/2026-12-29-finals-practice.tsv)。长 PDF 可按页核图，练习可逐题跳转、订正和恢复。支持的二次型与运动题做对或订正后会安排 48 小时换条件复测。首次记录和后续改答分开，正式站启用前需先完成 0120 迁移，旧预约保留为练习。
 

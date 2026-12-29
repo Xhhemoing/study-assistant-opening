@@ -6,14 +6,19 @@ import { requestedRetest } from "../workbench-identity";
 import { useEffect, useRef, useState } from "react";
 import { z } from "zod";
 import { handoutHeaders, handoutStorageKey } from "./handout-client";
-import { ArrowRight, FileText, ArrowUpRight } from "lucide-react";
+import { ArrowRight, BookOpen, FileText, ArrowUpRight, PanelLeft, PencilLine } from "lucide-react";
 import type { CompiledExamPack, MaterialAdaptationDecision } from "@aistudy/domain";
 import type { Math1CurriculumPayload } from "../math1-exam-types";
 
 import { TransitionLink } from "../../v3/motion/view-transition";
 import { HandoutImage, HandoutSource, type HandoutOriginal } from "./handout-source";
 import { MathProse } from "./math1-formula-text";
-import { AgentGreeting } from "../../assistant/exploration-empty-state";
+import { buildAuthLocaleHref } from "../../../auth/auth-copy";
+import { StudioNavigation } from "../../shell/studio-navigation";
+import { ThemeToggleButton } from "../../shell/theme-toggle-button";
+import { useOpeningAccount } from "../../shell/opening-account-context";
+import { buildOpeningNavHref, useWorkspaceLayout } from "../../shell/workspace-layout-context";
+import { useActiveStudy } from "../../assistant/current-study-context";
 import { Math1CompiledPackPanel, Math1ImportedRetests } from "./math1-compiled-pack-panel";
 
 const ACTIVE_PACK_STORAGE_KEY = "aistudy.math1.active_pack.v1";
@@ -59,8 +64,9 @@ Problem 1. Compute the gradient and directional derivative of f(x,y) = x^2*y + 3
 Problem 2. Use Lagrange multipliers to find extrema of f(x,y) = 2x + y subject to x^2 + 2y^2 = 6. [2 p]
 Problem 3. Apply Stokes' theorem to evaluate the surface flux of curl F on a paraboloid cap. [2 p]`;
 
-export function HandoutPractice({ locale = "zh", curriculum, guest, warmup = true }: {
+export function HandoutPractice({ locale = "zh", curriculum, guest, entry = "/login", warmup = true }: {
   locale?: "zh" | "en";
+  entry?: "/login" | "/register";
   curriculum: Math1CurriculumPayload;
   guest: boolean;
   warmup?: boolean;
@@ -94,14 +100,59 @@ export function HandoutPractice({ locale = "zh", curriculum, guest, warmup = tru
   const practice = guest ? "/try?" : "/opening/practice?";
   const lang = en ? "&lang=en" : "";
   const math = practice + (guest ? "mode=math1" : "discipline=math") + lang;
+  const account = useOpeningAccount();
+  const { activeContext = {}, focusMode } = useWorkspaceLayout();
+  const study = useActiveStudy("/opening/practice");
+  const auth = { locale, returnTo: "/opening/practice?import=1" + lang };
   const links = [
     [practice + "view=warmup" + lang, en ? "Try three questions" : "做三道热身题"],
     [math, en ? "Calculus" : "高数专项"],
     [practice + (guest ? "mode=cs408" : "discipline=cs408") + lang, en ? "CS 408" : "计算机 408"],
-    ["/opening/agent" + (en ? "?lang=en" : ""), en ? "Ask the assistant" : "找 AI 助手讲题"],
   ] as const;
+  const destinations =
+    <StudioNavigation rail pathname={guest ? "/try" : "/opening/practice"} locale={locale} guest={guest}
+      label={en ? "Study desk" : "书桌导航"} activeContext={activeContext}
+      pendingCount={account?.pendingCount ?? null} dueCount={account?.dueCount ?? null}
+      linkedAgentHref={study?.href ?? buildOpeningNavHref("/opening/agent", activeContext)} />;
+  const subjects =
+    <nav aria-label={en ? "Practice" : "分科练习"} className="mt-4 grid gap-1 border-t border-line pt-4 text-sm">
+      <span aria-current="page" className="flex min-h-11 items-center gap-3 rounded-ctl bg-studio-pine-soft px-3 font-medium text-studio-pine">
+        <PencilLine size={16} aria-hidden />{en ? "Handouts" : "讲义练习"}
+      </span>
+      {(warmup ? links : links.slice(1)).map(([href,label]) =>
+        <TransitionLink key={href} href={href} className="flex min-h-11 items-center rounded-ctl pl-10 text-text-2 hover:bg-studio-well">{label}</TransitionLink>)}
+    </nav>;
   return (
-    <div ref={main} data-testid="handout-practice" className="@container mx-auto w-full min-w-0 max-w-3xl px-4 py-5 text-text sm:px-7 sm:py-9">
+    <div data-testid="handout-desk" className="flex min-h-full flex-1 bg-studio-paper text-text">
+      {!focusMode && <aside className="hidden w-48 shrink-0 border-r border-line bg-studio-well px-3 py-5 md:block">
+        <div className="sticky top-5 max-h-[calc(100dvh-8rem)] overflow-y-auto">
+          {guest && <div className="mb-5 flex items-center gap-2 px-3 font-serif text-xl font-semibold text-studio-pine">
+            <BookOpen size={21} aria-hidden />{en ? "AIstudy" : "学页"}
+          </div>}
+          {destinations}
+          {subjects}
+        </div>
+      </aside>}
+      <div ref={main} data-testid="handout-practice" className="@container mx-auto w-full min-w-0 max-w-4xl px-4 py-4 sm:px-7 lg:px-12 lg:py-8">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <h1 className="font-serif text-2xl font-semibold tracking-tight md:text-3xl">{en ? "My desk" : "我的书桌"}</h1>
+          {guest && <div className="flex items-center gap-3 text-sm">
+            <ThemeToggleButton locale={locale} />
+            {entry === "/register" && <TransitionLink href={buildAuthLocaleHref("/login", auth)}
+              className="inline-flex min-h-11 items-center">{en ? "Sign in" : "登录"}</TransitionLink>}
+            <TransitionLink data-testid="try-studio-auth-link" href={buildAuthLocaleHref(entry, auth)}
+              className="inline-flex min-h-11 items-center text-studio-pine underline underline-offset-4">
+              {entry === "/register" ? (en ? "Register" : "注册") : (en ? "Sign in" : "登录")}
+            </TransitionLink>
+          </div>}
+        </div>
+        {!focusMode && <details className="mb-2 border-y border-line md:hidden">
+          <summary className="flex min-h-11 cursor-pointer items-center gap-2 text-sm text-studio-pine">
+            <PanelLeft size={16} aria-hidden />{en ? "Desk menu" : "书桌目录"}
+          </summary>
+          {guest && destinations}
+          {subjects}
+        </details>}
       {active && (
         <Math1CompiledPackPanel key={active.pack.packId} locale={locale} {...active}
           startAt={startAt}
@@ -127,12 +178,6 @@ export function HandoutPractice({ locale = "zh", curriculum, guest, warmup = tru
       </p>}
       {!active && <Math1ImportedRetests locale={locale} onPracticeChange={setInRetest} backLabel={en ? "Back to my questions" : "返回讲义练习"} />}
       <div hidden={!!active || inRetest} inert={!!active || inRetest}>
-          <AgentGreeting locale={locale} heading={en ? "What would you like to practice?" : "今天想练什么？"}
-            subtitle={en ? "Paste a question or add a handout. Check the preview before you start." : "贴一道题，或导入一份讲义。核对题目后就能开练。"} />
-          <p className="mt-1 text-sm leading-6 text-text-2 @lg:hidden">
-            {en ? "Choose a PDF page or paste a question. Check the text before you practice."
-              : "贴一道题，或选一页 PDF。核对题面后就能开练。"}
-          </p>
           <HandoutImport guest={guest} locale={locale} curriculum={curriculum} mathHref={math}
             studioHref={practice + "view=studio" + lang}
             onImage={setImage} hasImage={!!image}
@@ -141,13 +186,7 @@ export function HandoutPractice({ locale = "zh", curriculum, guest, warmup = tru
               setStartAt(position); setSaveError(!saveActiveCompiledPack(key, next)); setActive(next);
               requestAnimationFrame(() => main.current?.scrollIntoView?.({ block: "start" }));
             }} />
-          <nav aria-label={en ? "Other ways to study" : "其他学习方式"} className="mt-6 grid grid-cols-2 gap-x-5 border-t border-line text-sm">
-            {(warmup ? links : links.slice(1)).map(([href, label]) => (
-              <TransitionLink key={href} href={href} className="flex min-h-12 items-center justify-between gap-1 border-b border-line text-text-2 hover:text-studio-pine focus-visible:outline-focus-ring">
-                {label}<ArrowUpRight size={15} aria-hidden="true" />
-              </TransitionLink>
-            ))}
-          </nav>
+      </div>
       </div>
     </div>
   );
@@ -268,7 +307,13 @@ function HandoutImport({ guest, locale, curriculum, mathHref, studioHref, onStar
   }
 
   return (
-    <div className="mt-5 space-y-4">
+    <div className="space-y-4">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="font-serif text-lg font-semibold">{isEn ? "Practice from a handout" : "讲义练习"}</h2>
+          <span className="text-sm text-text-2">{guest
+            ? (isEn ? "Guest · this browser only" : "访客练习仅保存在本浏览器")
+            : (isEn ? "Find scheduled questions in Review" : "预约的复测可在「复习」中继续")}</span>
+        </div>
         <fieldset disabled={loading || reading} onChange={invalidatePreview} className="min-w-0 space-y-3">
           <HandoutSource guest={guest} en={isEn} busy={loading || reading} value={file?.text ?? rawText}
             fileName={file?.name ?? ""} onReading={setReading} onImage={onImage} onPicking={setPicking}
@@ -329,13 +374,10 @@ function HandoutImport({ guest, locale, curriculum, mathHref, studioHref, onStar
           </button>}
           </details>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            {empty && !asProof ? <button type="button" className="inline-flex min-h-11 items-center gap-1.5 text-sm font-medium text-studio-pine hover:underline"
-              onClick={() => { setRawText(SAMPLE_FINALS); void handleAnalyze(SAMPLE_FINALS); }}>
-              <FileText size={16} aria-hidden />
-              {isEn ? "Try two examples" : "试练两题"}
-            </button> : <span className="text-sm tabular-nums text-text-2">
-              {picking ? (isEn ? "Choose a page first" : "请先读入一页") : (file?.text ?? rawText).length.toLocaleString() + (isEn ? " characters" : " 字")}
-            </span>}
+            <span className="text-sm tabular-nums text-text-2">
+              {empty ? (isEn ? "One question per line" : "多道题请分行粘贴")
+                : picking ? (isEn ? "Choose a page first" : "请先读入一页") : (file?.text ?? rawText).length.toLocaleString() + (isEn ? " characters" : " 字")}
+            </span>
 
             <button
               type="button"
@@ -348,6 +390,19 @@ function HandoutImport({ guest, locale, curriculum, mathHref, studioHref, onStar
             </button>
           </div>
           {error && <p role="alert" className="text-sm text-vermilion">{error}</p>}
+          {empty && !asProof && <section className="mt-6 border-t border-line pt-5">
+            <h2 className="mb-3 font-serif text-lg font-semibold">{isEn ? "Sample handout" : "示例讲义"}</h2>
+            <button type="button" className="flex w-full flex-wrap items-center gap-3 rounded-card bg-studio-well px-4 py-3 text-left hover:bg-studio-pine-soft"
+              onClick={() => { setRawText(SAMPLE_FINALS); void handleAnalyze(SAMPLE_FINALS); }}>
+              <FileText size={21} className="text-studio-pine" aria-hidden />
+              <span className="min-w-0 flex-1 text-sm font-medium">{isEn ? "Linear algebra and mechanics" : "线性代数与大学物理"}
+                <span className="mt-1 block font-serif text-sm font-normal text-text-2">{isEn ? "Quadratic forms · Distance traveled" : "二次型判别 · 变速运动的路程"}</span>
+              </span>
+              <span className="inline-flex min-h-11 items-center gap-1 text-sm font-medium text-studio-pine">
+                {isEn ? "Try two examples" : "试练两题"}<ArrowRight size={16} aria-hidden />
+              </span>
+            </button>
+          </section>}
         </fieldset>
 
         {decision && (

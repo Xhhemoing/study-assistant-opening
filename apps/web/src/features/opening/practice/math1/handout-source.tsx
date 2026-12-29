@@ -334,11 +334,7 @@ export function HandoutSource({ en, guest, value, fileName, busy, onEdit, onFile
         {editTable ? (en ? "Hide table" : "收起原表") : (en ? "Edit table with answers" : "编辑原表（含答案）")}
       </button>
     </div>}
-    {(!table || editTable) && <textarea ref={field} rows={selectedImage ? 3 : 5} aria-label={en ? "Questions or handout" : "题目或讲义原文"}
-      aria-describedby={noteId} value={value} onChange={e => onEdit(e.target.value)}
-      placeholder={en ? "Paste text or a screenshot here. Start each question on a new line." : "粘贴题目或截图，每道题另起一行。"}
-      className="block w-full resize-y rounded-card bg-transparent px-4 py-3 text-base leading-relaxed text-text placeholder:text-text-2 focus:outline-none" />}
-    <div className="mx-3 flex min-h-14 flex-wrap items-center gap-x-3 border-t border-line py-1 text-sm">
+    <div className="mx-3 flex min-h-14 flex-wrap items-center gap-x-3 border-b border-line py-1 text-sm">
       {attached ? <>
         <span id={noteId} className="min-w-0 flex-1 break-all text-text-2">{attached}
           {pdfPick && (pdfPick.page
@@ -388,5 +384,9 @@ export function HandoutSource({ en, guest, value, fileName, busy, onEdit, onFile
           {en ? "Cancel" : "取消"}</button>
       </div>
     )}
+    {(!table || editTable) && <textarea ref={field} rows={selectedImage ? 3 : 4} aria-label={en ? "Questions or handout" : "题目或讲义原文"}
+      aria-describedby={noteId} value={value} onChange={e => onEdit(e.target.value)}
+      placeholder={en ? "Paste a question or screenshot, or check the text from your file." : "在这里贴题、粘贴截图，或核对从讲义读出的原文。"}
+      className="block w-full resize-y rounded-card bg-transparent px-4 py-3 text-base leading-relaxed text-text placeholder:text-text-2 focus:outline-none" />}
   </div>;
 }

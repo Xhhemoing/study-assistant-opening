@@ -61,12 +61,9 @@ export function PublicTryWorkbenchShell({
   }
   if (initialStageMode === "import" && math1Curriculum) {
     return (
-      <div lang={initialLocale} className="v19-paper min-h-dvh text-text">
-        <PublicTopBar entry={entry} locale={initialLocale} returnTo="/opening/practice?import=1" />
-        <main id="main-content">
-          <HandoutPractice guest locale={initialLocale} curriculum={math1Curriculum} />
-        </main>
-      </div>
+      <main id="main-content" lang={initialLocale} className="v19-paper flex min-h-dvh flex-col text-text">
+        <HandoutPractice guest entry={entry} locale={initialLocale} curriculum={math1Curriculum} />
+      </main>
     );
   }
   if (!useHeavyStudio && partnerProfile) {
