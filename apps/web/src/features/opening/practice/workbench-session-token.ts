@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { DualMasteryAttemptSubmission, DualMasteryHelpRelease } from "@aistudy/domain";
 import {
   buildZeroAnswerEnvelope,
@@ -39,6 +39,8 @@ export type CustomRadicalLimitSpec = Readonly<{
 export type SignedWorkbenchState = {
   v: 1;
   sessionId?: string;
+  ledgerOwner?: string;
+  blindTranscript?: string;
   problemId: string;
   subject: WorkbenchSubject;
   verifiedByRules: boolean;
@@ -59,6 +61,10 @@ export type SignedWorkbenchState = {
   customRationalLimit?: CustomRationalLimitSpec;
   customRadicalLimit?: CustomRadicalLimitSpec;
 };
+
+export function transcriptFingerprint(workspaceId: string, image: string, steps: readonly string[], finalAnswer: string) {
+  return createHash("sha256").update(JSON.stringify([workspaceId, image, steps, finalAnswer])).digest("hex");
+}
 
 const globalForWorkbench = globalThis as typeof globalThis & {
   __aistudyWorkbenchFallbackSecret?: string;
@@ -101,6 +107,7 @@ export function verifyWorkbenchState(token: string): SignedWorkbenchState {
  * on frame 0 with zero loading skeleton flash while keeping answer keys off the client.
  */
 export function createInitialWorkbenchEnvelope(input: {
+  ledgerOwner?: string;
   subject?: WorkbenchSubject;
   problemId?: string;
   excludeProblemIds?: readonly string[];
@@ -134,6 +141,7 @@ export function createInitialWorkbenchEnvelope(input: {
   const state: SignedWorkbenchState = {
     v: 1,
     sessionId: randomBytes(8).toString("hex"),
+    ledgerOwner: input.ledgerOwner,
     problemId,
     subject,
     verifiedByRules,

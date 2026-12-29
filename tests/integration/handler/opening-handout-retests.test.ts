@@ -4,6 +4,9 @@ import { applyMigrations, createSqlClient } from "@aistudy/database";
 import { POST as register } from "../../../apps/web/src/app/api/auth/register/route";
 import { POST as login } from "../../../apps/web/src/app/api/auth/login/route";
 import { POST } from "../../../apps/web/src/app/api/opening/practice/math1-exam/route";
+import { GET as ledger } from "../../../apps/web/src/app/api/opening/practice/workbench/ledger/route";
+import { POST as issue } from "../../../apps/web/src/app/api/opening/practice/workbench/problem/route";
+import { POST as verify } from "../../../apps/web/src/app/api/opening/practice/workbench/verify/route";
 import { createAuthRuntime } from "../../../apps/web/src/features/auth/service";
 import { setAuthRuntimeForTests } from "../../../apps/web/src/server/runtime";
 
@@ -45,6 +48,30 @@ async function post(session: Session | null, data: object, status = 200) {
   expect(response.status).toBe(status);
   return response.json();
 }
+
+it("shares only the signed-in learner's verified mark and refuses a stale tab or a guest resume code", async () => {
+  const email = randomUUID() + "@example.com";
+  const owner = await signIn(email), other = await signIn(), second = await signIn(email, true);
+  const request = (name: string, headers: Partial<Session>, body?: object) =>
+    new Request("http://localhost/api/opening/practice/workbench/" + name + "?resume=lk_1234567890abcdef", {
+      method: body ? "POST" : "GET", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+  expect((await issue(request("problem", owner, { subject: "cs408_pages", problemId: "cs408_pages_v2" }))).status).toBe(404);
+  const problem = await issue(request("problem", owner, { subject: "math_lf1", problemId: "lf1_3_2" }));
+  expect(problem.status).toBe(200);
+  const { sessionToken } = await problem.json();
+  const paper = { sessionToken, draftMode: "typed", steps: ["x+2"], limitValue: "5" };
+  for (const headers of [other, { ...owner, cookie: other.cookie }, { ...owner, cookie: "" }, {}]) {
+    expect((await verify(request("verify", headers, paper))).status).toBe(401);
+  }
+  expect((await verify(request("verify", owner, paper))).status).toBe(200);
+  const snapshot = await ledger(request("ledger", second));
+  expect(snapshot.headers.has("set-cookie")).toBe(false);
+  const result = await snapshot.json();
+  expect(result.learnerKey).toBeUndefined();
+  expect(result.masteryByProblem.lf1_3_2.mark).toBe("●");
+  for (const headers of [other, {}]) expect((await (await ledger(request("ledger", headers))).json()).attemptsCount).toBe(0);
+});
 
 it("resumes the same sealed handout on a second login, without accepting another user or replaying a completed task", async () => {
   const email = randomUUID() + "@example.com";

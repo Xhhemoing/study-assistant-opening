@@ -40,7 +40,7 @@ import {
   type WorkbenchLoopState,
 } from "./workbench-local-store";
 import type { ProblemEnvelope, WorkbenchEntryMode, WorkbenchSubject } from "./workbench-contract";
-import { dueBlindSlots, retestDiscipline, workbenchUrl, type DueBlindSlot } from "./workbench-identity";
+import { dueBlindSlots, retestDiscipline, workbenchHeaders, workbenchUrl, type DueBlindSlot } from "./workbench-identity";
 import { useSealedBlindRetest } from "./use-sealed-blind-retest";
 import { SealedRetest } from "./sealed-retest";
 import type { Math1CurriculumPayload } from "./math1-exam-types";
@@ -58,16 +58,14 @@ import {
   type ExamEstimatedScore,
 } from "./exam-confidence-contrast";
 import { SprintPassClimaxModal, type ClimaxGateState } from "./sprint-pass-climax-modal";
+import { practiceDepth, selectPracticeDepth, useStudyDepthLevel } from "../assistant/depth-scale-control";
 import {
   V19_ZOOM_STOPS,
   type ZoomLens,
-  loadStoredStudyDepth,
-  saveStoredStudyDepth,
   type CompanionPaneState,
   type CompanionToolTab,
   type LiveScratchSeed,
   type SprintTopbarBinding,
-  type StudyDepth,
 } from "./v19/stage-types";
 import { StudioCommandPalette } from "./v19/studio-command-palette";
 import { StudioCompanionRail } from "./v19/studio-companion-rail";
@@ -116,7 +114,8 @@ export function PracticeWorkbenchHost({
   const [stageMode, setStageMode] = useState<"study" | "sprint">(
     initialStageMode === "study" ? "study" : "sprint",
   );
-  const [studyDepth, setStudyDepthState] = useState<StudyDepth>("standard");
+  const [level] = useStudyDepthLevel();
+  const studyDepth = practiceDepth(level);
   const [math1HeaderSnap, setMath1HeaderSnap] = useState<Math1TopbarSnapshot>(() => ({
     activeTab: "diagnostic",
     activeAtomLabel: math1Curriculum?.atoms[0]
@@ -126,15 +125,6 @@ export function PracticeWorkbenchHost({
     pendingCount: 0,
   }));
   const math1ActionsRef = useRef<Math1TopbarActions | null>(null);
-
-  useEffect(() => {
-    setStudyDepthState(loadStoredStudyDepth());
-  }, []);
-
-  const handleChangeStudyDepth = useCallback((next: StudyDepth) => {
-    setStudyDepthState(next);
-    saveStoredStudyDepth(next);
-  }, []);
 
   const [loopState, setLoopState] = useState<WorkbenchLoopState>(createInitialLoopState);
   const [studioState, setStudioState] = useState<StudioWorkspaceState>(createInitialStudioState);
@@ -161,7 +151,7 @@ export function PracticeWorkbenchHost({
   const [photoBlindUncertainties, setPhotoBlindUncertainties] = useState<readonly string[]>([]);
   const [estimatedScore, setEstimatedScore] = useState<ExamEstimatedScore | null>(null);
   const [climaxGate, setClimaxGate] = useState<ClimaxGateState | null>(null);
-  const pendingPhotoRef = useRef<{ url: string; sha256: string; subjectHint: "math" | "cs408"; problemId: string } | null>(null);
+  const pendingPhotoRef = useRef<{ url: string; sha256: string; subjectHint: "math" | "cs408"; problemId: string; sessionToken?: string } | null>(null);
   const blindPhotoReqIdRef = useRef(0);
   const activeProblemIdRef = useRef<string | null>(initialProblem?.problemId ?? null);
 
@@ -379,7 +369,7 @@ export function PracticeWorkbenchHost({
   // One ledger read serves both the progress display and the actual retest receiver.
   useEffect(() => {
     const controller = new AbortController();
-    void fetch(workbenchUrl("ledger"), { signal: controller.signal, cache: "no-store" })
+    void fetch(workbenchUrl("ledger"), { signal: controller.signal, cache: "no-store", headers: workbenchHeaders() })
       .then(async r => {
         if (!r.ok) return;
         const data = (await r.json()) as {
@@ -401,7 +391,7 @@ export function PracticeWorkbenchHost({
     (payload: { active?: boolean; sessionToken?: string; problemId?: string; exposedProblemId?: string }) => {
       void fetch(workbenchUrl("studio"), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: workbenchHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ action: "set_closed_book_state", ...payload }),
       }).catch(() => undefined);
     },
@@ -698,16 +688,17 @@ export function PracticeWorkbenchHost({
     [loopState],
   );
   const [reviewClock, setReviewClock] = useState(Date.now);
-  const { dueRetestHooks, nextRetestAt } = useMemo(() => {
+  const { dueRetestHooks, nextRetest } = useMemo(() => {
     const now = Math.max(reviewClock, Date.now());
     const inCourse = (hook: { subject: WorkbenchSubject }) =>
       isSubjectInScope(hook.subject, stage.courseScope);
     const byDueTime = (a: { dueAt: number }, b: { dueAt: number }) => a.dueAt - b.dueAt;
     return {
       dueRetestHooks: getDueRetestHooks(loopState, now, fastForward48h).filter(inCourse).sort(byDueTime),
-      nextRetestAt: getCoolingRetestHooks(loopState, now, fastForward48h).filter(inCourse).sort(byDueTime)[0]?.dueAt,
+      nextRetest: getCoolingRetestHooks(loopState, now, fastForward48h).filter(inCourse).sort(byDueTime)[0],
     };
   }, [loopState, reviewClock, fastForward48h, stage.courseScope]);
+  const nextRetestAt = nextRetest?.dueAt;
 
   useEffect(() => {
     if (nextRetestAt === undefined) return;
@@ -734,7 +725,8 @@ export function PracticeWorkbenchHost({
         draftMode: draft.draftMode,
         ipadInkMode: draft.ipadInkMode,
         ocrSign: draft.ocrSign,
-        customPhotoHash: draft.customPhoto?.sha256,
+        customPhotoHash: draft.customPhoto?.firstRead?.image ?? draft.customPhoto?.sha256,
+        firstRead: draft.customPhoto?.firstRead,
         steps: draft.typedSteps,
         limitValue: draft.limitValue,
         cs408Claims: draft.cs408Claims,
@@ -907,11 +899,8 @@ export function PracticeWorkbenchHost({
         onUserSetZoom={z => {
           setStageMode("study");
           stage.userSetZoom(z);
-          if (z >= 0.56 && z < 0.68) {
-            handleChangeStudyDepth("shallow");
-          } else if (z >= 0.68 && z < 0.84 && studyDepth === "shallow") {
-            handleChangeStudyDepth("standard");
-          }
+          if (z >= 0.56 && z < 0.68) selectPracticeDepth("shallow");
+          else if (z >= 0.68 && z < 0.84 && studyDepth === "shallow") selectPracticeDepth("standard");
         }}
         onEnterClosedBook={(subj, pid) => {
           setStageMode("study");
@@ -1001,7 +990,7 @@ export function PracticeWorkbenchHost({
                   initialCurriculum={math1Curriculum}
                   liveModelReady={liveModelReady}
                   studyDepth={studyDepth}
-                  onChangeStudyDepth={handleChangeStudyDepth}
+                  onChangeStudyDepth={selectPracticeDepth}
                   onTopbarSnapshot={setMath1HeaderSnap}
                   topbarActionsRef={math1ActionsRef}
                   onSwitchToV22Studio={() => setStageMode("study")}
@@ -1028,7 +1017,7 @@ export function PracticeWorkbenchHost({
           subjectMasteryMap={subjectMasteryMap}
           pendingReviewCards={pendingReviewCards}
           dueRetestHooks={dueRetestHooks}
-          nextRetestAt={nextRetestAt}
+          nextRetest={nextRetest}
           dailyCap={loopState.dailyCap}
           reviewedTodayCount={reviewedTodayCount}
           parkedQuestions={studioState.parkedQuestions}
@@ -1087,10 +1076,11 @@ export function PracticeWorkbenchHost({
             onClosePeel: attempt.handleClosePeel,
             onLockSampleDemo: () => attempt.lockSampleDemo(),
             onAskCompanion: p => void director.handleDirectorSubmit(p),
-            onSwitchProblem: (subj, pid) => {
+            onSwitchProblem: (subj, pid, quickCheck) => {
               // A family shortcut is ordinary practice. Keep its default variant blind for a pending retest.
               const reserved = loopState.retestHooks?.some(h => !h.completedAt && h.subject === subj && h.followUpProblemId === pid);
-              void attempt.loadProblem({ subject: subj, problemId: reserved ? undefined : pid, syncFocal: true });
+              void attempt.loadProblem({ subject: subj, problemId: reserved ? undefined : pid, syncFocal: true,
+                quickCheck, extraExcludeIds: quickCheck && attempt.problem ? [attempt.problem.problemId] : undefined });
             },
             onParkDoubt: parkDoubt,
           }}
@@ -1139,7 +1129,7 @@ export function PracticeWorkbenchHost({
             }))
           }
           onAddNote={handleAddNote}
-          onChangeStudyDepth={handleChangeStudyDepth}
+          onChangeStudyDepth={selectPracticeDepth}
           onToggleMicroVeil={stage.setMicroVeilActive}
           onToggleTraceExpanded={id =>
             commitStudioUpdate(prev => ({
@@ -1213,6 +1203,7 @@ export function PracticeWorkbenchHost({
 
       <GlobalCaptureOverlay
         open={captureOpen}
+        currentProblem={stage.shutter.mode === "CLOSED_BOOK" ? attempt.problem : null}
         onClose={() => setCaptureOpen(false)}
         onCommitCapture={({ capturedText, customImageUrl, customImageWidth, customImageHeight, photoSha256 }) => {
           setCaptureOpen(false);
@@ -1241,12 +1232,14 @@ export function PracticeWorkbenchHost({
           setPhotoBlindBusy(false);
           setPhotoBlindError(null);
           setPhotoBlindUncertainties([]);
-          void attempt.loadProblem(loadOpts).then(async loaded => {
+          const paper = current?.mathPrompt ? current : null;
+          void (paper ? Promise.resolve(paper) : attempt.loadProblem(loadOpts)).then(async loaded => {
             if (customImageUrl && loaded) {
               activeProblemIdRef.current = loaded.problemId;
               const photoHash = photoSha256 ?? `photo_${Date.now()}`;
-              const subjectHint: "math" | "cs408" = inheritedSubject.startsWith("cs408") ? "cs408" : "math";
-              const target = { url: customImageUrl, sha256: photoHash, subjectHint, problemId: loaded.problemId };
+              const subjectHint: "math" | "cs408" = loaded.subject.startsWith("cs408") ? "cs408" : "math";
+              const target = { url: customImageUrl, sha256: photoHash, subjectHint, problemId: loaded.problemId,
+                sessionToken: paper && attempt.canEarnSolid ? paper.sessionToken : undefined };
               pendingPhotoRef.current = target;
               draft.setCustomPhoto({
                 url: customImageUrl,
@@ -1293,6 +1286,7 @@ export function PracticeWorkbenchHost({
   }
 
   async function runBlindPhotoTranscription(target: {
+    sessionToken?: string;
     url: string;
     sha256: string;
     subjectHint: "math" | "cs408";
@@ -1305,9 +1299,10 @@ export function PracticeWorkbenchHost({
     try {
       const res = await fetch("/api/opening/practice/workbench/blind-photo", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: workbenchHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           photoHash: target.sha256,
+          sessionToken: target.sessionToken,
           imageDataUrl: target.url,
           subjectHint: target.subjectHint,
         }),
@@ -1316,6 +1311,8 @@ export function PracticeWorkbenchHost({
       const data = (await res.json().catch(() => null)) as {
         ok?: boolean;
         source?: "manual_confirm_fallback" | "vision_gateway";
+        firstRead?: { image: string; token: string };
+        stepBoxes?: import("./v19/use-workbench-draft").CustomPhotoDraft["stepBoxes"];
         code?: "AUTH_REQUIRED" | "CLIMAX_PAYWALL" | "FIREWALL_CAP" | "INVALID_IMAGE" | "FORBIDDEN";
         message?: string;
         steps?: string[];
@@ -1360,6 +1357,12 @@ export function PracticeWorkbenchHost({
       // The learner can already be editing a transcription when a retry resolves.
       const steps = data.steps;
       const finalAnswer = data.finalAnswer;
+      const firstRead = data.firstRead;
+      const originalToken = target.sessionToken;
+      draft.draftDirtyRef.current = true;
+      draft.setCustomPhoto(prev => prev?.sha256 === target.sha256
+        ? { ...prev, stepBoxes: data.stepBoxes, firstRead: firstRead && originalToken && steps && finalAnswer
+          ? { ...firstRead, originalToken, steps, finalAnswer } : undefined } : prev);
       if (steps?.length) draft.setTypedSteps(prev => prev.some(value => value.trim()) ? prev : steps);
       if (finalAnswer) draft.setLimitValue(prev => prev.trim() ? prev : finalAnswer);
       setPhotoBlindUncertainties(data.uncertainties ?? []);

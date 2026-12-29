@@ -14,10 +14,13 @@ import {
   type WorkspaceSprintPassStatus,
 } from "../../auth/sprint-pass-redemption";
 import { tryResolveMath1TutorContext } from "./math1-cloud-service";
+import { signWorkbenchState, transcriptFingerprint, verifyWorkbenchState } from "./workbench-session-token";
+import { workbenchAccountKey } from "./workbench-ledger-service";
 
 export const blindPhotoRequestSchema = z
   .object({
     photoHash: z.string().trim().min(1).max(128).optional(),
+    sessionToken: z.string().min(16).max(16_384).optional(),
     imageDataUrl: z.string().min(32).max(11_500_000),
     subjectHint: z.enum(["math", "cs408"]).optional(),
   })
@@ -27,6 +30,8 @@ export type WorkbenchBlindPhotoApiReply =
   | Readonly<{
       ok: true;
       source: "vision_gateway" | "manual_confirm_fallback";
+      firstRead?: { image: string; token: string };
+      stepBoxes?: WorkbenchBlindPhotoResult["stepBoxes"];
       steps: readonly string[];
       finalAnswer: string;
       uncertainties: readonly string[];
@@ -53,6 +58,7 @@ export function computeServerImageDigest(imageDataUrl: string): string {
 }
 
 type CachedVisionPayload = Readonly<{
+  stepBoxes?: WorkbenchBlindPhotoResult["stepBoxes"];
   steps: readonly string[];
   finalAnswer: string;
   uncertainties: readonly string[];
@@ -119,6 +125,23 @@ export async function transcribeWorkbenchBlindPhoto(
 
   const sql = ctx.sql;
   const scope = ctx.scope;
+  const expected = request.headers.get("x-opening-session-namespace");
+  if (expected !== null && expected !== `${scope.ownerUserId}:${scope.workspaceId}`) {
+    return { status: 401, body: { ok: false, code: "AUTH_REQUIRED", message: "账号已切换，请回到原账号后再上传。" } };
+  }
+  // Keep the problem and the answer key out of the vision request.
+  let session: ReturnType<typeof verifyWorkbenchState> | undefined;
+  if (parsed.data.sessionToken) {
+    try {
+      session = verifyWorkbenchState(parsed.data.sessionToken);
+      if (session.ledgerOwner !== workbenchAccountKey(scope)) {
+        return { status: 401, body: { ok: false, code: "AUTH_REQUIRED", message: "请用打开这道题的账号重新进入。" } };
+      }
+    }
+    catch {
+      return { status: 400, body: { ok: false, code: "INVALID_IMAGE", message: "本题已过期，请重新打开题目后拍照。" } };
+    }
+  }
   // Server-authoritative SHA-256 over image bytes prevents client photoHash spoofing across distinct photos!
   const serverDigest = computeServerImageDigest(parsed.data.imageDataUrl);
   const dedupKey = `${scope.workspaceId}:${serverDigest}:${parsed.data.subjectHint ?? "math"}`;
@@ -135,7 +158,8 @@ export async function transcribeWorkbenchBlindPhoto(
 
   const existingFlight = inFlightByPhoto.get(dedupKey);
   if (existingFlight) {
-    return existingFlight;
+    const result = await existingFlight;
+    return result.body.ok ? { ...result, body: { ...result.body, firstRead: undefined } } : result;
   }
 
   const taskPromise = (async (): Promise<{ status: number; body: WorkbenchBlindPhotoApiReply }> => {
@@ -202,16 +226,25 @@ export async function transcribeWorkbenchBlindPhoto(
 
     if (succeeded) {
       const payload: CachedVisionPayload = {
+        stepBoxes: gatewayRes.stepBoxes,
         steps: gatewayRes.steps,
         finalAnswer: gatewayRes.finalAnswer,
         uncertainties: gatewayRes.uncertainties,
       };
       rememberCompleted(dedupKey, payload);
+      const firstRead = session && (quota.newlyReserved || quota.status.hasUnlimitedPass) && session.sessionId && !session.hasSubmitted &&
+        !session.blindTranscript && session.verifiedByRules && !session.librarySpoilerRevealed &&
+        !session.helpReleases.length && session.unlockedHint === 0 && session.subject.startsWith("math_") &&
+        payload.steps.length && payload.finalAnswer && !payload.uncertainties.length
+        ? { image: serverDigest, token: signWorkbenchState({ ...session,
+          blindTranscript: transcriptFingerprint(scope.workspaceId, serverDigest, payload.steps, payload.finalAnswer) }) }
+        : undefined;
       return {
         status: 200,
         body: {
           ok: true,
           source: "vision_gateway",
+          firstRead,
           ...payload,
           passStatus,
         },

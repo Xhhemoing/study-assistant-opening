@@ -313,6 +313,7 @@ describe("Deep structural core-loop upgrades surpassing ThetaWave", () => {
     });
     const noop = vi.fn();
     const retryBlindPhoto = vi.fn();
+    const editPhotoStep = vi.fn();
     const manual = vi.fn();
     const renderPhoto = (busy: boolean) => act(() =>
       root.render(
@@ -337,7 +338,7 @@ describe("Deep structural core-loop upgrades surpassing ThetaWave", () => {
           actions={{
             onChangeDraftMode: noop, onToggleLeftHand: noop, onExitIpad: noop, onToggleOcrStrip: noop,
             onPickOcrGlyph: noop, onReportMisaligned: noop, onToggleComparePhoto: noop, onUndo: noop,
-            onRedo: noop, onChangeStep: noop, onInsertStepAfter: noop, onRemoveStep: noop, onAddStep: noop,
+            onRedo: noop, onChangeStep: editPhotoStep, onInsertStepAfter: noop, onRemoveStep: noop, onAddStep: noop,
             onChangeLimitValue: noop, onApplyPreset: noop, onChangeCs408Claim: noop, onChangeCs408TcpClaim: noop,
             onCs408TcpValidationChange: noop, onSubmitVerify: noop, onRequestHint: noop,
             onConfirmPeel: vi.fn(async () => undefined), onClosePeel: noop, onLockSampleDemo: noop,
@@ -356,6 +357,12 @@ describe("Deep structural core-loop upgrades surpassing ThetaWave", () => {
     expect(retryBlindPhoto).not.toHaveBeenCalled();
     renderPhoto(false);
     expect(host.textContent).toContain("照片核对只记为练习");
+    const photoStep = host.querySelector<HTMLInputElement>('[aria-label="实拍照片转录化简步骤"]')!;
+    act(() => photoStep.focus());
+    photoStep.setSelectionRange(2, 2);
+    act(() => host.querySelector<HTMLButtonElement>('[aria-label="修正符号"] button')!.click());
+    expect(editPhotoStep).toHaveBeenCalledWith(0, "x+3");
+    expect(host.querySelector('[data-testid="photo-blind-confirm-strip"] .katex')).not.toBeNull();
     expect(host.querySelector('[data-testid="photo-blind-error"]')?.textContent).toContain("自动盲认暂时失败");
     act(() => host.querySelector<HTMLButtonElement>('[data-testid="retry-blind-photo-btn"]')!.click());
     expect(retryBlindPhoto).toHaveBeenCalledOnce();

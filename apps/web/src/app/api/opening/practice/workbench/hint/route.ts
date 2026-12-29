@@ -26,10 +26,12 @@ export async function POST(request: Request): Promise<Response> {
   try {
     const raw = (await request.json()) as unknown;
     const parsed = hintSchema.parse(raw);
+    const identity = await resolveWorkbenchLearnerIdentity(request, parsed.learnerKey, parsed.sessionToken);
+    if (identity instanceof Response) return identity;
+    const { learnerKey, shouldSetCookie } = identity;
     const result = parsed.action === "formula_peek"
       ? requestWorkbenchFormulaPeek({ sessionToken: parsed.sessionToken })
       : requestWorkbenchHint(parsed);
-    const { learnerKey, shouldSetCookie } = resolveWorkbenchLearnerIdentity(request, parsed.learnerKey);
     // Only a released hint or formula counts. A blocked request reveals no new information.
     if ("card" in result || (!result.blockedReason && result.hintState.unlockedLevel > 0)) {
       markProblemExposedForLearner(learnerKey, verifyWorkbenchState(result.sessionToken).problemId);

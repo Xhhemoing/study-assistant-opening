@@ -5,6 +5,7 @@ import { CheckCircle2, Lock, RotateCcw, ShieldAlert, X } from "lucide-react";
 import type { CompiledExamPack, PublicCompiledExamItem } from "@aistudy/domain";
 import { getVerifiedSessionNamespace } from "../../../auth/session-identity";
 import { FreeProof } from "./free-proof";
+import { requestedRetest, saveRetestEvent } from "../workbench-identity";
 import { fetchHandoutRetests, handoutHeaders, handoutStorageKey, type HandoutCounts, type HandoutRow, type VariantPlan } from "./handout-client";
 
 export type Math1CompiledPackPanelProps = Readonly<{
@@ -211,6 +212,10 @@ function VariantButtons({ packId, vaultToken, itemId, plan, isEn, onOpen, retest
     </button> : <time data-due={plan.dueAt} dateTime={new Date(plan.dueAt).toISOString()}>
       {isEn ? "Retest opens " : "复测开放于 "}{new Date(plan.dueAt).toLocaleString(isEn ? "en" : "zh-CN", { dateStyle: "short", timeStyle: "short" })}
     </time>}
+    {!due && <button type="button" className="min-h-11 text-studio-pine underline underline-offset-4"
+      onClick={() => saveRetestEvent(plan.dueAt, getVerifiedSessionNamespace()
+        ? "/opening/review?tab=retests" : "/try?import=1", isEn)}>
+      {isEn ? "Add to calendar" : "加入日历"}</button>}
     {error && <span role="alert" className="text-vermilion">{error}</span>}
   </div>;
 }
@@ -319,8 +324,9 @@ export function Math1ImportedRetests({ locale, onQueueChange, backLabel }: Pick<
       ? (isEn ? "Could not sync. Showing this browser’s saved retests only." : "未能同步，仅显示本机保存的复测。")
       : sync === "account" ? (isEn ? "Available on your other devices. Practice does not change course mastery." : "登录同一账号即可在其他设备上复测。练习结果不计入课程掌握度。")
       : (isEn ? "Saved in this browser. Practice here does not change course mastery." : "保存在这台设备的浏览器里，练习结果不计入课程掌握度。")}</p>
-    {rows.map(({ packId, title, vaultToken, itemId, plan, retest }) => <div key={packId + itemId} className="border-b border-line py-3">
-      {title} · {isEn ? "Q" : "题目 "}{itemId.slice(5)}
+    {[...rows].sort((a,b) => Number(String(b.plan.dueAt) === requestedRetest()) - Number(String(a.plan.dueAt) === requestedRetest()))
+      .map(({ packId, title, vaultToken, itemId, plan, retest }) => <div key={packId + itemId} className="border-b border-line py-3">
+      {String(plan.dueAt) === requestedRetest() ? (isEn ? "Scheduled retest" : "日历预约的复测") : title} · {isEn ? "Q" : "题目 "}{itemId.slice(5)}
       {retest === "assisted" && <span>{isEn ? " · Used a hint" : " · 上次看过提示"}</span>}
       <VariantButtons {...{ packId, itemId, plan, isEn, retest }} vaultToken={vaultToken}
         onOpen={variant => setActive({ packId, title, vaultToken, variant })} />

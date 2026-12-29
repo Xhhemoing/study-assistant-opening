@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Camera, Paperclip, X } from "lucide-react";
 import { z } from "zod";
 import { getVerifiedSessionIdentity } from "../../../auth/session-identity";
@@ -176,7 +176,7 @@ export function HandoutSource({ en, guest, value, fileName, busy, onEdit, onFile
   const [photo, setPhoto] = useState<{ file: File; compressed: boolean }>();
   const [dragging, setDragging] = useState(false);
   const [reading, setReading] = useState(false);
-  const noteId = useId();
+  const noteId = guest ? "try-handout-attachment" : "practice-handout-attachment";
   const attached = photo?.file.name ?? fileName;
 
   async function add(files: FileList) {

@@ -9,6 +9,8 @@ import { CS408_PAGES_ALL, LF1_ALL_PARAMS, LF2_ALL_PROBLEMS, LF3_ALL_PROBLEMS } f
 import { ASSIST_LOCK_TTL_MS, normalizeLearnerKey } from "./workbench-identity";
 export { normalizeLearnerKey } from "./workbench-identity";
 import type { MasteryMark, WorkbenchSubject } from "./workbench-contract";
+import { tryResolveMath1TutorContext } from "./math1-cloud-service";
+import { verifyWorkbenchState } from "./workbench-session-token";
 
 const RETEST_DELAY_MS = 48 * 60 * 60 * 1000;
 const PACK_VERSION = "kaoyan-v13.284";
@@ -202,10 +204,25 @@ export function readCookieLearnerKey(request: Request): string | null {
   return null;
 }
 
-export function resolveWorkbenchLearnerIdentity(
+export function workbenchAccountKey(scope: { ownerUserId: string; workspaceId: string }) {
+  // Account keys can never be used as a guest resume code, request field or cookie.
+  return "account_" + crypto.createHash("sha256").update(JSON.stringify([scope.ownerUserId, scope.workspaceId])).digest("base64url");
+}
+
+export async function resolveWorkbenchLearnerIdentity(
   request: Request,
   explicitKey?: string | null,
-): { learnerKey: string; shouldSetCookie: boolean } {
+  sessionToken?: string,
+): Promise<{ learnerKey: string; shouldSetCookie: boolean; workspaceId?: string } | Response> {
+  const expected = request.headers.get("x-opening-session-namespace");
+  const { scope } = await tryResolveMath1TutorContext(request);
+  const account = scope ? workbenchAccountKey(scope) : undefined;
+  if ((expected !== null && expected !== (scope ? `${scope.ownerUserId}:${scope.workspaceId}` : "guest")) ||
+      (sessionToken && verifyWorkbenchState(sessionToken).ledgerOwner !== account)) {
+    return Response.json({ error: { code: "UNAUTHENTICATED", message: "请确认原账号后重新打开练习。" } },
+      { status: 401, headers: { "Cache-Control": "no-store" } });
+  }
+  if (account && scope) return { learnerKey: account, workspaceId: scope.workspaceId, shouldSetCookie: false };
   const url = new URL(request.url);
   const fromQuery = normalizeLearnerKey(url.searchParams.get("resume"));
   const fromExplicit = normalizeLearnerKey(explicitKey);

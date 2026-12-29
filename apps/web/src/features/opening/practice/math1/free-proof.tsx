@@ -80,7 +80,7 @@ export function FreeProof({ source, itemId, value, onChange, en, onAssist, input
       if (photoRequest.current !== request) return;
       setPhoto(dataUrl);
       const res = await fetch("/api/opening/practice/workbench/blind-photo", {
-        method: "POST", headers: { "Content-Type": "application/json" },
+        method: "POST", headers: handoutHeaders(),
         body: JSON.stringify({ imageDataUrl: dataUrl, subjectHint: "math" }),
       });
       const data: WorkbenchBlindPhotoApiReply = await res.json();

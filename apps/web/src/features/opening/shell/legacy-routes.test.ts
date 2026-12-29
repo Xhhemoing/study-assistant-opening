@@ -21,4 +21,10 @@ describe("retained route aliases", () => {
     expect(new URL(openingAliasHref("/opening/settings", { returnTo: target }), "https://study.invalid").searchParams.get("returnTo")).toBe(target);
     expect(openingAliasHref("/opening/settings", {})).toBe("/opening/settings");
   });
+  it("keeps the calendar appointment and discipline across sign-in without passing an answer or starting a test", () => {
+    const link = {view:"studio", discipline:"cs408", retestAt:"1798657200123", answer:"no", begin:"1"};
+    expect(workspaceFromTry(link, true)).toBe("/opening/practice?discipline=cs408&view=studio&retestAt=1798657200123");
+    expect(workspaceFromTry({import:"1", retestAt:link.retestAt}, true)).toBe("/opening/practice?import=1&retestAt=1798657200123");
+    expect(workspaceFromTry({mode:"math1", retestAt:"invalid"}, true)).toBe("/opening/practice?discipline=math");
+  });
 });

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useRef, useState } from "react";
+import { workbenchHeaders } from "../workbench-identity";
 import {
   currentRetestHooks,
   enqueueRetestHookFromLookup,
@@ -38,7 +39,7 @@ export async function fetchJsonWithTimeout<T>(
   const controller = new AbortController();
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, { ...init, signal: controller.signal });
+    const res = await fetch(url, { ...init, headers: workbenchHeaders(init.headers), signal: controller.signal });
     if (!res.ok) return { ok: false, status: res.status, offline: false };
     const data = (await res.json()) as T;
     return { ok: true, data };
@@ -51,6 +52,7 @@ export async function fetchJsonWithTimeout<T>(
 }
 
 export type LoadProblemOptions = {
+  quickCheck?: boolean;
   subject?: WorkbenchSubject;
   problemId?: string;
   capturedText?: string;
@@ -96,6 +98,7 @@ export function useWorkbenchAttempt({
 }: UseWorkbenchAttemptInput) {
   const [problem, setProblem] = useState<ProblemEnvelope | null>(initialProblem ?? null);
   const [loadingProblem, setLoadingProblem] = useState(!initialProblem);
+  const [quickCheck, setQuickCheck] = useState(false);
   const [isOffline, setIsOffline] = useState(false);
   const [systemError, setSystemError] = useState<string | null>(null);
   const [lastFailedAction, setLastFailedAction] = useState<"load" | "verify" | null>(null);
@@ -189,7 +192,8 @@ export function useWorkbenchAttempt({
         lastFailedLoadOptsRef.current = opts;
         setIsOffline(res.offline);
         setLastFailedAction("load");
-        setSystemError("暂时没连上题库服务，已有草稿保留在本机，请点重试。");
+        setSystemError(res.status === 404 ? "这道题已失效，请返回选择其他练习。原草稿已保留。"
+          : "暂时没连上题库服务，已有草稿保留在本机，请点重试。");
         return null;
       }
 
@@ -208,6 +212,7 @@ export function useWorkbenchAttempt({
       }
 
       const envLock = hasActiveAssistLock(loopStateRef.current, env.problemId);
+      setQuickCheck(Boolean(opts.quickCheck && env.mathPrompt && env.verifiedByRules && !envLock && !shouldCapPractice));
       setVerifiedByRules(env.verifiedByRules);
       setFinding(null);
       setLastErrorSignature(undefined);
@@ -278,6 +283,7 @@ export function useWorkbenchAttempt({
       ipadInkMode: boolean;
       ocrSign: "-" | "+";
       customPhotoHash?: string;
+      firstRead?: { originalToken: string; token: string };
       steps: readonly string[];
       limitValue: string;
       cs408Claims: readonly Cs408PageOutcome[];
@@ -302,7 +308,7 @@ export function useWorkbenchAttempt({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            sessionToken: problem.sessionToken,
+            sessionToken: args.firstRead?.originalToken === problem.sessionToken ? args.firstRead.token : problem.sessionToken,
             submissionId,
             learnerKey: learnerKeyRef.current ?? undefined,
             preservePracticeCap: draft?.problemId === targetProblemId ? draft.practiceOnly : undefined,
@@ -543,6 +549,7 @@ export function useWorkbenchAttempt({
 
   return {
     problem,
+    quickCheck,
     loadingProblem,
     isOffline,
     systemError,

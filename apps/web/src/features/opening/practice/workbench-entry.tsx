@@ -1,8 +1,9 @@
 import { cookies } from "next/headers";
+import { tryResolveMath1TutorContext } from "./math1-cloud-service";
 import { TransitionLink } from "../v3/motion/view-transition";
 import { isProblemExposedForLearner } from "./studio-attempt-scope";
 import { catalogSubject, courseForSubject, COURSE_CATALOG, type CourseScope } from "./studio-course-scope";
-import { normalizeLearnerKey, WORKBENCH_LEARNER_COOKIE } from "./workbench-ledger-service";
+import { normalizeLearnerKey, workbenchAccountKey, WORKBENCH_LEARNER_COOKIE } from "./workbench-ledger-service";
 import { createInitialWorkbenchEnvelope } from "./workbench-session-token";
 
 /** Public bookmarks and signed-in practice must open the same exercise with the same assistance cap. */
@@ -12,13 +13,18 @@ export async function resolveWorkbenchEntry(scope: CourseScope, requested?: stri
   const initialCourseScope = subject ? courseForSubject(subject) : scope;
   const course = COURSE_CATALOG[initialCourseScope === "all" ? "math" : initialCourseScope];
   const problemId = typeof requested === "string" ? requested : course.defaultProblemId;
-  let learnerKey: string | null = null;
+  let jar: Awaited<ReturnType<typeof cookies>> | undefined;
   try {
-    learnerKey = normalizeLearnerKey((await cookies()).get(WORKBENCH_LEARNER_COOKIE)?.value);
+    jar = await cookies();
   } catch {
     // Direct server-rendering tests run outside a Next request.
   }
+  const { scope: account } = await tryResolveMath1TutorContext(jar
+    ? new Request("http://opening.local/practice", { headers: { cookie: jar.toString() } }) : undefined);
+  const ledgerOwner = account ? workbenchAccountKey(account) : undefined;
+  const learnerKey = ledgerOwner ?? normalizeLearnerKey(jar?.get(WORKBENCH_LEARNER_COOKIE)?.value);
   const initialProblem = createInitialWorkbenchEnvelope({
+    ledgerOwner,
     subject: subject ?? course.defaultSubject,
     problemId,
     librarySpoilerRevealed: Boolean(learnerKey && isProblemExposedForLearner(learnerKey, problemId)),

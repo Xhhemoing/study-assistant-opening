@@ -33,13 +33,14 @@ export function workspaceFromTry(search: LegacySearchParams, signedIn: boolean):
   }
   if (!signedIn || !(sprint || studio === "1" || search.import === "1" || search.view === "studio" || tab === "workbench" || search.devFastForward48h === "1")) return null;
   return openingAliasHref("/opening/practice", {
-    discipline: mode === "cs408" || (!sprint && tab === "workbench" && search.discipline === "cs408") ? "cs408" : sprint && !sync ? "math" : undefined,
+    discipline: mode === "cs408" || (!sprint && (tab === "workbench" || search.view === "studio") && search.discipline === "cs408") ? "cs408" : sprint && !sync ? "math" : undefined,
     import: !sprint && tab !== "workbench" && search.view !== "studio" && search.devFastForward48h !== "1" ? "1" : undefined,
     view: !sprint ? (tab === "workbench" ? "closed-book" : search.view === "studio" || search.devFastForward48h === "1" ? "studio" : undefined) : undefined,
     problem: !sprint && tab === "workbench" && search.import !== "1" ? search.problem : undefined,
     lang: lang === "en" || lang === "zh" ? lang : undefined,
     sync: typeof sync === "string" && mode !== "cs408" ? sync : undefined,
     atom: mode === "math1" && typeof search.atom === "string" ? search.atom : undefined,
+    retestAt: typeof search.retestAt === "string" && /^\d{1,15}$/.test(search.retestAt) ? search.retestAt : undefined,
     sourceId: search.sourceId,
     conversation: search.conversation,
   });

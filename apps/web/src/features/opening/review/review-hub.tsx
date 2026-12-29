@@ -19,8 +19,10 @@ import { createSessionFetch } from "../../auth/session-expiry";
 import { getVerifiedSessionNamespace } from "../../auth/session-identity";
 import { useConversationObjectHref } from "../assistant/conversation-object-context";
 import { useOpeningLocale } from "../opening-copy";
-import type { HandoutCounts } from "../practice/math1/handout-client";
+import { handoutStorageKey, type HandoutCounts } from "../practice/math1/handout-client";
 import { Math1ImportedRetests } from "../practice/math1/math1-compiled-pack-panel";
+import { loadWorkbenchLoopState, WORKBENCH_LOOP_STORAGE_KEY } from "../practice/workbench-local-store";
+import { saveRetestEvent } from "../practice/workbench-identity";
 import { CardReviewView } from "../cards/card-review-view";
 import { createOpeningCardsClient } from "../cards/cards-client";
 import { createOpeningApi } from "../client/api";
@@ -65,6 +67,31 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
   const [sources, setSources] = useState<ReviewSources | null>(null);
   const [loadedAt, setLoadedAt] = useState(0);
   const [revision, setRevision] = useState(0);
+  // Keep device-only practice separate from account evidence and never expose saved text here.
+  const [papers, setPapers] = useState<{ dueAt: number; path: string; ready: boolean }[]>([]);
+  useEffect(() => {
+    let timer: number | undefined;
+    function update() {
+      window.clearTimeout(timer);
+      const now = Date.now();
+      const rows = (loadWorkbenchLoopState().retestHooks ?? []).filter(row => !row.completedAt)
+        .map(({ dueAt, subject }) => ({ dueAt, ready: dueAt <= now,
+          path: "/opening/practice?view=studio&discipline=" + (subject.startsWith("cs408") ? "cs408" : "math") }))
+        .sort((a, b) => a.dueAt - b.dueAt);
+      setPapers(rows);
+      const next = rows.find(row => !row.ready);
+      if (next) timer = window.setTimeout(update, Math.min(next.dueAt - now, 2_147_483_647));
+    }
+    function changed(e: StorageEvent) { if (!e.key || e.key === handoutStorageKey(WORKBENCH_LOOP_STORAGE_KEY)) update(); }
+    update();
+    window.addEventListener("storage", changed);
+    window.addEventListener("pageshow", update);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("storage", changed);
+      window.removeEventListener("pageshow", update);
+    };
+  }, [revision, owner]);
   const offlineSyncRevisionRef = useRef(0);
   const offlineSyncBatchesRef = useRef<OfflineSyncBatch[]>([]);
   const activityExcludedRef = useRef<Map<string, string[]>>(new Map());
@@ -337,9 +364,10 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
   const activeSessionInitialExcluded = activeSessionExcludedKey ? activityExcludedRef.current.get(activeSessionExcludedKey) : undefined;
   const activeSessionBaselineRevision = activeSessionExcludedKey ? activityBaselineRevisionRef.current.get(activeSessionExcludedKey) : undefined;
   const showHandouts = tab === "all" || tab === "retests";
-  const hasHandouts = Boolean(handouts?.ready || handouts?.upcoming || handouts?.unavailable);
-  const retestReadyCount = (groups?.ready.filter(i => i.kind === "retest").length ?? 0) + (handouts?.ready ?? 0);
-  const retestUpcomingCount = (groups?.upcoming.filter(i => i.kind === "retest").length ?? 0) + (handouts?.upcoming ?? 0);
+  const hasHandouts = Boolean(handouts?.ready || handouts?.upcoming || handouts?.unavailable || papers.length);
+  const paperReady = papers.filter(row => row.ready).length;
+  const retestReadyCount = (groups?.ready.filter(i => i.kind === "retest").length ?? 0) + (handouts?.ready ?? 0) + paperReady;
+  const retestUpcomingCount = (groups?.upcoming.filter(i => i.kind === "retest").length ?? 0) + (handouts?.upcoming ?? 0) + papers.length - paperReady;
 
   const pinePrimary = "inline-flex min-h-10 items-center justify-center rounded-[10px] bg-studio-pine px-4 text-sm font-medium text-studio-on-pine transition-opacity hover:opacity-90 disabled:pointer-events-none disabled:opacity-45";
   const cleanSecondary = "inline-flex min-h-10 items-center justify-center rounded-[10px] border border-line bg-surface px-4 text-sm font-medium text-text transition-colors hover:border-studio-pine/45 hover:bg-studio-pine-soft/45 hover:text-studio-pine disabled:pointer-events-none disabled:opacity-45";
@@ -530,6 +558,17 @@ export function ReviewHub({ initialTab = "all" }: { initialTab?: ReviewTab }) {
       {tab === "session" ? <MixedReviewView key={mixedSyncRevision} cardsClient={cardsClient} taskClient={api} next={sessionNext(search)} onBusyChange={setMixedGradeBusy} /> : null}
       <div hidden={tab !== "cards"}>{cardsVisited ? <CardReviewView key={cardsSyncRevision} embedded client={cardsClient} onRemainingChange={setRemainingCards} onBusyChange={setCardsGradeBusy} /> : null}</div>
       {tab === "weak" ? <WeakPoints /> : null}
+      {showHandouts && papers.length > 0 && <section aria-label="本机闭卷复测" className="mx-auto w-full max-w-[68ch] px-4 text-sm">
+        <h2 className="font-semibold">{locale === "en" ? "Retests on this browser" : "本机闭卷复测"} · {papers.length}</h2>
+        <p className="mt-1 text-xs text-text-2">{locale === "en" ? "Separate from course records." : "按这台设备的练习记录安排，和课程成绩分开。"}</p>
+        {papers.map(({ dueAt, path, ready }, i) => <div key={dueAt + ":" + i} className="flex flex-wrap items-center justify-between gap-x-3 border-b border-line py-1">
+          <time dateTime={new Date(dueAt).toISOString()} className="tabular-nums">{new Date(dueAt).toLocaleString(locale === "en" ? "en" : "zh-CN", { dateStyle: "short", timeStyle: "short" })}</time>
+          {ready ? <Link className="inline-flex min-h-11 items-center text-studio-pine underline" href={path + "&retestAt=" + dueAt}>
+            {locale === "en" ? "Open practice" : "回到闭卷练习"}</Link> :
+            <button type="button" className="min-h-11 text-studio-pine underline" onClick={() => saveRetestEvent(dueAt, path, locale === "en")}>
+              {locale === "en" ? "Add to calendar" : "加入日历"}</button>}
+        </div>)}
+      </section>}
       {owner && <div hidden={!showHandouts || !hasHandouts}>
         <Math1ImportedRetests key={owner} locale={locale} onQueueChange={setHandouts}
           backLabel={locale === "en" ? "Back to handout retests" : "返回讲义复测"} />
