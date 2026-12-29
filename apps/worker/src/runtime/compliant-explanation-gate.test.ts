@@ -14,6 +14,18 @@ it("keeps a single requested question on submitted projection coordinates out of
   expect(result.text).toBe(draftText);
 });
 
+it("stops after the derivation when asked, without removing questions inside the reasoning", async () => {
+  const question = "请直接给出完整推导，不要反问。";
+  const { contract } = await prepareTurnExplanationContract({ userMessage: question, mode: "explain", format: "json" });
+  const answer = "为什么能约分？因为分母不为零，所以原式等于 3。";
+  const result = await enforceExplanationComplianceOnce({ contract, question, mode: "explain", draftText: answer + "\n\n你想自己试试吗？",
+    runRepairCall: async ({ user }) => {
+      expect(JSON.parse(user).draft).toBe(answer);
+      return JSON.stringify({ status: "ok" });
+    } });
+  expect(result.text).toBe(answer);
+});
+
 function createMemoryStore(): ExplanationProfileStore {
   const db = new Map<string, ExplanationProfileV1 | undefined>();
   return {

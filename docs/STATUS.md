@@ -1,8 +1,8 @@
-# 学页项目状态 · 2026-12-27
+# 学页项目状态 · 2026-12-29
 
-同一份讲义从今天页、课程或旧书签进入，目标是回到同一题、同一份草稿和同一条学习记录。整合版已在隔离环境走查，线上尚未切换。**还没有真人在 48 小时后独立做对新题的证据。**
+**还没有真人在 48 小时后独立做对新题的证据。** 12 月 29 日以两站正在运行的 #634 为基线，云端隔离环境已走通手机尺寸交卷、独立浏览器重新登录并读回原题成绩。试用、讲解、纸笔订正和复测的验收范围见[本轮验证记录](research/2026-12-29-frontend-continuity.md)。
 
-12 月 26 日查看高数和 408 两个渠道，都没有查到提交。[渠道统计](../apps/web/src/features/opening/public-try/partner-cohort.ts)从第一次提交答案开始计数，普通入口也可能不带渠道参数。页面打开人数、真人完成率和实收额目前都无法从这两份报表推算。
+12 月 26 日查看高数和 408 两个渠道，都没有查到提交。旧版从第一次提交答案开始计数，无法推算历史打开人数、真人完成率和实收额。新版[渠道统计](../apps/web/src/features/opening/public-try/partner-cohort.ts)分开统计普通开户、激活码核销和买断核销。
 
 ## 从哪里继续
 
@@ -17,7 +17,7 @@
 
 本轮以 [#628](https://github.com/Xhhemoing/study-assistant-opening/pull/628) 为起点，带学、助手、讲义与两科练习已合到同一版。合并后的生产构建通过，旧书签、双登录恢复和画布冲突均在隔离环境走通。详见[整合验收](research/2026-12-27-unified-study-acceptance.md)。
 
-12 月 26 日的健康接口快照显示，公开体验站运行 #625，个人学习站显示 12 月 24 日 07:13 UTC 构建，未返回提交号。云端画布需要 [0118 迁移](../packages/database/src/migrations/0118_opening_conversation_canvases.sql)，讲义复测同步需要 [0119 迁移](../packages/database/src/migrations/0119_opening_handout_retests.sql)。两者只在隔离库验证过，生产迁移和版本切换仍需单独批准。
+12 月 29 日只读复核，两站健康接口均返回 `57c58af7`。公开站 #634 的迁移计划把 [0118 画布](../packages/database/src/migrations/0118_opening_conversation_canvases.sql)和 [0119 讲义复测](../packages/database/src/migrations/0119_opening_handout_retests.sql)列为已执行，待执行列表为空。个人站数据库登记表也有这两条。旧版快照已过时，本轮没有再次执行生产迁移或切换站点。
 
 本轮又验了[手机交卷、讲义复测和大课程读取](research/2026-12-27-handout-mobile-and-course-reads.md)。在手机尺寸的浏览器里，照片核对只记练习，换一道新题独立答对才点亮实心标记。隔离库的 10 万条合成记录首次读取从 10.11 秒缩短到 3.20 秒，逐条核对记录和证据未发现差异。
 

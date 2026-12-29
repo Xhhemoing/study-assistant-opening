@@ -240,7 +240,7 @@ export function presetPromptForMode(mode: "hint" | "explain"): string {
     : "请给一道完整例题讲解，并标明材料依据。";
 }
 const replyPrompts = {
-  explain: "请直接完整讲解刚才的问题，包括解题步骤和每一步的理由。",
+  explain: "请直接完整讲解刚才的问题，写出推导和每一步的理由。不要反问，也不要在结尾追问。",
   rephrase: "我没懂，换个讲法。沿用刚才的问题，用一个具体例子只讲最容易卡住的那一步，先别给完整答案。",
   practice: "我想自己试一道。沿用刚才的知识点，换一个关键条件。只给题目，写清已知条件和一个问题。解法和验算都留给我，不提示方法，不要给答案，等我作答。",
 };
@@ -436,6 +436,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   const [contextOpen, setContextOpen] = useState(false);
   const [stageOpen, setStageOpen] = useState(false);
   const [teachingOpen, setTeachingOpen] = useState(false);
+  const [coveredReply, setCoveredReply] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [stoppingSaved, setStoppingSaved] = useState(false);
   const [pendingHint, setPendingHint] = useState("");
@@ -1825,7 +1826,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
         <p className="font-medium">临时对话从这里开始</p><p>本轮不接续已保存历史；只使用本标签页的临时消息、当前输入和所选背景。刷新后不会恢复。</p>
         {savedDisplay.messages.length ? <details><summary className="cursor-pointer py-1">先前保存记录（不参与本轮）· {savedDisplay.messages.length} 条</summary><div className="flex h-48 min-h-0"><MessageList messages={savedDisplay.messages} currentVersions={currentVersions} sourceNames={sourceNames} compact /></div></details> : null}
       </div> : null}
-      {showWelcome ? <div className="mb-4 px-3 sm:px-4"><AgentGreeting /></div> : loading ? <div className="flex-1 p-5"><LoadingRows label="正在恢复学习上下文…" /></div> : recoveryRequired && !display.messages.length ? <p className="flex-1 px-5 py-6 text-sm text-text-2">学习上下文暂时无法恢复，请重新读取。</p> : <MessageList compact={inset} agent={agent} showExplanationControls={!agent || teachingOpen} objectHref={objectHref} studyMode={Boolean(learningAttempt || studyContext?.activityId)} queryAvailable={systemQueryAvailable} onStarter={prepareStarter} onAgentOpenReference={() => setContextOpen(true)} onAgentOpenImport={onAgentOpenImport} onAgentSwitchSuper={onAgentSwitchSuper} disabled={composerBusy || waitingForUnknown} retryTurnId={retryTarget?.assistantTurnId ?? null} onRetry={() => retryFailedTurn()} pendingLabel={waitPhase === "normal" ? undefined : TURN_WAIT_COPY.slow} messages={display.messages} historyTruncated={display.historyTruncated} currentVersions={currentVersions} sourceNames={sourceNames} onPrompt={setPrompt} onReplyMode={prepareReplyMode} onQuickReply={prepareReplyMode} onSaveSnippet={saveSnippet} directSaveApi={embedded && studyContext ? api : undefined} onCreateCard={createCard} activeLectureMessageId={lectureState?.messageId ?? null} activeLectureStep={lectureState?.step ?? 0} lecturePlaying={lectureState?.playing ?? false} onStartLecture={(messageId, stepIndex = 0) => { setPausedLecture(null); setLectureState({ messageId, step: stepIndex, playing: true }); }} onLectureStepChange={stepIndex => setLectureState(current => current ? { ...current, step: stepIndex } : null)} onLecturePlayingChange={playing => setLectureState(current => current ? { ...current, playing } : null)} onExitLecture={() => setLectureState(null)} onLectureInterrupt={handleLectureInterrupt} onDrillTerm={openDrillForTerm} activeDrillTerm={currentDrillTerm?.term ?? null} activeDrillMessageId={currentDrillTerm?.sourceMessageId ?? null} onOpenMindMap={() => setMindMapOpen(true)} scrollToMessageId={scrollToMessageId} onScrolledToMessage={() => setScrollToMessageId(null)} />}
+      {showWelcome ? <div className="mb-4 px-3 sm:px-4"><AgentGreeting /></div> : loading ? <div className="flex-1 p-5"><LoadingRows label="正在恢复学习上下文…" /></div> : recoveryRequired && !display.messages.length ? <p className="flex-1 px-5 py-6 text-sm text-text-2">学习上下文暂时无法恢复，请重新读取。</p> : <MessageList coveredReply={coveredReply} onUncover={() => setCoveredReply(null)} compact={inset} agent={agent} showExplanationControls={!agent || teachingOpen} objectHref={objectHref} studyMode={Boolean(learningAttempt || studyContext?.activityId)} queryAvailable={systemQueryAvailable} onStarter={prepareStarter} onAgentOpenReference={() => setContextOpen(true)} onAgentOpenImport={onAgentOpenImport} onAgentSwitchSuper={onAgentSwitchSuper} disabled={composerBusy || waitingForUnknown} retryTurnId={retryTarget?.assistantTurnId ?? null} onRetry={() => retryFailedTurn()} pendingLabel={waitPhase === "normal" ? undefined : TURN_WAIT_COPY.slow} messages={display.messages} historyTruncated={display.historyTruncated} currentVersions={currentVersions} sourceNames={sourceNames} onPrompt={setPrompt} onReplyMode={prepareReplyMode} onQuickReply={prepareReplyMode} onSaveSnippet={saveSnippet} directSaveApi={embedded && studyContext ? api : undefined} onCreateCard={createCard} activeLectureMessageId={lectureState?.messageId ?? null} activeLectureStep={lectureState?.step ?? 0} lecturePlaying={lectureState?.playing ?? false} onStartLecture={(messageId, stepIndex = 0) => { setPausedLecture(null); setLectureState({ messageId, step: stepIndex, playing: true }); }} onLectureStepChange={stepIndex => setLectureState(current => current ? { ...current, step: stepIndex } : null)} onLecturePlayingChange={playing => setLectureState(current => current ? { ...current, playing } : null)} onExitLecture={() => setLectureState(null)} onLectureInterrupt={handleLectureInterrupt} onDrillTerm={openDrillForTerm} activeDrillTerm={currentDrillTerm?.term ?? null} activeDrillMessageId={currentDrillTerm?.sourceMessageId ?? null} onOpenMindMap={() => setMindMapOpen(true)} scrollToMessageId={scrollToMessageId} onScrolledToMessage={() => setScrollToMessageId(null)} />}
       {unknownJob && unknownRecovery ? <UnknownTurnNotice job={unknownJob} canRetry={unknownRecovery.canRetry} disabled={pending || loading || recoveryRequired || !retryQuestion} onRetry={prepareUnknownQuestion} /> : pending && !stoppingSaved ? (waitPhase === "stalled" ? <section aria-label="回答较慢" className="mx-5 mb-2 rounded-xl border border-warn/25 bg-warn-soft p-3 text-xs leading-6 text-warn">
         <p role="status">{privacy === "saved" && activeJobId ? TURN_WAIT_COPY.stalled : TURN_WAIT_COPY.stalledEphemeral}</p>
         <div className="mt-2 flex flex-wrap gap-2">
@@ -1903,6 +1904,22 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
               <BookOpen size={15} aria-hidden />
               {split ? "收起材料" : sheet.material ? "材料草稿" : original ? "查看原题" : "材料"}
             </button>
+          ) : null}
+          {lastReply?.role === "assistant" && !lastReply.systemQuery && lastReply.status === "complete" &&
+            supportPurpose !== "language_support" && !unknownJob && coveredReply !== lastReply.id ? (
+            <div role="group" aria-label="继续这道题" className="flex min-w-0 flex-wrap gap-1">
+              <button type="button" disabled={composerBusy || waitingForUnknown}
+                className="min-h-11 rounded-ctl px-2 text-sm font-medium text-studio-pine hover:bg-studio-well"
+                onClick={() => {
+                  setCoveredReply(lastReply.id);
+                  setLectureState(null);
+                  setMindMapOpen(false);
+                  switchTeachingMode("hint");
+                }}>遮住讲解，我来推</button>
+              <button type="button" disabled={composerBusy || waitingForUnknown}
+                className="min-h-11 rounded-ctl px-2 text-sm text-text-2 hover:bg-studio-well"
+                onClick={() => void prepareReplyMode("explain")}>直接推导，别反问</button>
+            </div>
           ) : null}
           {agent && hasReply && !unknownJob ? (
             <button type="button" className={v3ui.toolbarButton} aria-expanded={teachingOpen} onClick={() => setTeachingOpen(open => !open)}>

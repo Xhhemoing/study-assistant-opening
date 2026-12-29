@@ -8,6 +8,7 @@ import type {
   WorkbenchSubject,
 } from "./workbench-contract";
 import { ASSIST_LOCK_TTL_MS } from "./workbench-identity";
+import { handoutStorageKey } from "./math1/handout-client";
 
 export const WORKBENCH_LOOP_STORAGE_KEY = "aistudy.workbench.loop.v1";
 const MAX_MASTERY_RECORDS = 1000;
@@ -91,6 +92,7 @@ export type PersistedDraftSnapshot = Readonly<{
   cs408TcpClaims?: readonly Cs408TcpClaim[];
   // The same draft is still a correction after the question's 24 h lock expires.
   practiceOnly?: true;
+  photoTranscription?: true;
   updatedAt: number;
 }>;
 
@@ -236,7 +238,7 @@ function sanitizeCard(raw: unknown): PersistedReviewCard | null {
 export function loadWorkbenchLoopState(todayKey = getLocalDayKey()): WorkbenchLoopState {
   if (typeof window === "undefined") return createInitialLoopState(todayKey);
   try {
-    const raw = window.localStorage.getItem(WORKBENCH_LOOP_STORAGE_KEY);
+    const raw = window.localStorage.getItem(handoutStorageKey(WORKBENCH_LOOP_STORAGE_KEY));
     if (!raw || raw.length > MAX_STORAGE_CHARS) return createInitialLoopState(todayKey);
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     if (!parsed || parsed.v !== 1) return createInitialLoopState(todayKey);
@@ -308,7 +310,8 @@ export function loadWorkbenchLoopState(todayKey = getLocalDayKey()): WorkbenchLo
             Array.isArray(d.cs408TcpClaims) && d.cs408TcpClaims.every(isValidTcpClaim)
               ? d.cs408TcpClaims.slice(0, 12)
               : undefined,
-          practiceOnly: d.practiceOnly === true ? true : undefined,
+          practiceOnly: d.practiceOnly === true || d.photoTranscription === true ? true : undefined,
+          photoTranscription: d.photoTranscription === true ? true : undefined,
           updatedAt: d.updatedAt,
         };
       }
@@ -482,7 +485,7 @@ export function saveWorkbenchLoopState(
       serialized = JSON.stringify({ ...toWrite, draftSnapshot: null, courseDraftSnapshots: {} });
       if (serialized.length > MAX_STORAGE_CHARS) return false;
     }
-    window.localStorage.setItem(WORKBENCH_LOOP_STORAGE_KEY, serialized);
+    window.localStorage.setItem(handoutStorageKey(WORKBENCH_LOOP_STORAGE_KEY), serialized);
     return true;
   } catch {
     return false;
@@ -848,7 +851,7 @@ export function computeChapterTallies(state: WorkbenchLoopState): Readonly<{
   return { mathSolidDelta, mathPracticeDelta, cs408SolidDelta, cs408PracticeDelta };
 }
 
-/** Derives per-subject live mastery (solid ● > practiced ○) for single-source-of-truth Mindmap & course badges. */
+/** Individual passes remain visible but can't hide an outstanding retest for the whole subject. */
 export function computeSubjectMasteryMap(
   state: WorkbenchLoopState,
 ): Partial<Record<WorkbenchSubject, "solid" | "practiced">> {
@@ -858,6 +861,7 @@ export function computeSubjectMasteryMap(
     if (out[entry.subject] === "solid") continue;
     out[entry.subject] = next;
   }
+  for (const hook of state.retestHooks ?? []) if (!hook.completedAt) out[hook.subject] = "practiced";
   return out;
 }
 

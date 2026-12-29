@@ -6,7 +6,7 @@ import { openingAdaptivePrefsResponseSchema, type TeachingActivity } from "@aist
 import { createSessionFetch } from "../../auth/session-expiry";
 import { getVerifiedSessionNamespace } from "../../auth/session-identity";
 import { getTodaySnoozedCardIds, snoozeTodayCard } from "../assistant/agent-intake";
-import { dueBlindSlots, retestDiscipline } from "../practice/workbench-identity";
+import { dueBlindSlots, retestDiscipline, workbenchHeaders } from "../practice/workbench-identity";
 import { deriveTodayActionCards, type DueBlindRetestInput } from "../super-agent/action-cards";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { ui } from "../v3/ui/controls";
@@ -34,7 +34,7 @@ export function TodayPriorityActions({ todayState, activities, dueCardCount, tim
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    void sessionFetch("/api/opening/practice/workbench/ledger", { cache: "no-store", signal })
+    void sessionFetch("/api/opening/practice/workbench/ledger", { cache: "no-store", signal, headers: workbenchHeaders() })
       .then(async response => {
         if (!response.ok) return;
         const slots = dueBlindSlots(await response.json());

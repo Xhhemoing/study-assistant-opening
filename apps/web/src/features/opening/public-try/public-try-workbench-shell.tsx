@@ -1,6 +1,8 @@
 "use client";
 
 import { ChallengeSheet } from "./challenge-sheet";
+import { useEffect } from "react";
+import { recordTryVisit } from "./handoff-client";
 import type { TryChallenge, TryLocale } from "./challenges";
 import type { CohortReportSummary, PartnerProfile } from "./partner-cohort";
 import { PartnerGauntletSheet } from "./partner-gauntlet-sheet";
@@ -42,6 +44,9 @@ export function PublicTryWorkbenchShell({
   gauntletViewMode?: "gauntlet" | "report";
   initialCohortReport?: CohortReportSummary | null;
 }) {
+  useEffect(() => {
+    if (!authenticated && gauntletViewMode !== "report") recordTryVisit("opened");
+  }, [authenticated, gauntletViewMode]);
   if (initialChallengeId) {
     return (
       <div className="v19-paper min-h-dvh">

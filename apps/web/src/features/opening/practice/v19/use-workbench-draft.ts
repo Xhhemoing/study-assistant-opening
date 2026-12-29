@@ -16,6 +16,8 @@ export type CustomPhotoDraft = Readonly<{
   width: number;
   height: number;
   sha256?: string;
+  stepBoxes?: readonly { x0: number; y0: number; x1: number; y1: number }[];
+  firstRead?: { image: string; token: string; originalToken: string; steps: readonly string[]; finalAnswer: string };
 }>;
 
 export type UseWorkbenchDraftInput = {
@@ -84,7 +86,7 @@ export function useWorkbenchDraft({
       setIpadInkMode(false);
       continuingDraft.current = restoreSnapshot?.problemId === env.problemId;
       if (restoreSnapshot && restoreSnapshot.problemId === env.problemId) {
-        setDraftMode(restoreSnapshot.draftMode);
+        setDraftMode(restoreSnapshot.photoTranscription ? "typed" : restoreSnapshot.draftMode);
         setIpadInkMode(restoreSnapshot.draftMode === "ipad_ink");
         setTypedSteps([...restoreSnapshot.typedSteps]);
         setLimitValue(restoreSnapshot.limitValue);
@@ -125,6 +127,7 @@ export function useWorkbenchDraft({
       problemId: problem.problemId,
       subject: problem.subject,
       draftMode: ipadInkMode ? "ipad_ink" : draftMode,
+      photoTranscription: customPhoto ? true : undefined,
       typedSteps: [...typedSteps],
       limitValue,
       cs408Claims: [...cs408Claims],
@@ -144,7 +147,7 @@ export function useWorkbenchDraft({
         courseDraftSnapshots: { ...prev.courseDraftSnapshots, [cid]: next },
       };
     });
-  }, [problem, draftMode, ipadInkMode, typedSteps, limitValue, cs408Claims, cs408TcpClaims, commitLoopUpdate, loopHydratedRef]);
+  }, [problem, draftMode, ipadInkMode, typedSteps, limitValue, cs408Claims, cs408TcpClaims, commitLoopUpdate, loopHydratedRef, customPhoto]);
 
   const samplePaperLines = useMemo(() => {
     const mp = problem?.mathPrompt;

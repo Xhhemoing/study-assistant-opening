@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { TransitionLink } from "../v3/motion/view-transition";
+import { postCohortEvent } from "../public-try/handoff-client";
 
 export type ClimaxGateState = Readonly<{
   open: boolean;
@@ -28,6 +29,11 @@ export function SprintPassClimaxModal({
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!gate?.open || gate.reason !== "CLIMAX_PAYWALL" || gate.trialUsed !== 3) return;
+    const frame = requestAnimationFrame(() => { void postCohortEvent({ kind: "paywall" }); });
+    return () => cancelAnimationFrame(frame);
+  }, [gate?.open, gate?.reason, gate?.trialUsed]);
 
   useEffect(() => {
     if (!gate?.open) return;

@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { MathFormulaBlock } from "../math1/math1-formula-text";
 import { Check, ChevronDown, HelpCircle, RefreshCw } from "lucide-react";
 import {
   DraftVermilionStage,
@@ -38,7 +39,57 @@ import { DogEarTheoremPeek } from "./dog-ear-theorem-peek";
 import { ErrorMicroscopePanel } from "./error-microscope-panel";
 import type { CustomPhotoDraft } from "./use-workbench-draft";
 
+function PhotoLine({ label, value, placeholder, onChange, photo, index, wrong }: {
+  label: string; value: string; placeholder: string; onChange: (value: string) => void;
+  photo: CustomPhotoDraft; index?: number; wrong: boolean;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const [editing, setEditing] = useState(false);
+  const box = index === undefined ? undefined : photo.stepBoxes?.[index];
+  function insert(symbol: string) {
+    const field = input.current!;
+    let start = field.selectionStart ?? value.length;
+    let end = field.selectionEnd ?? start;
+    const pair = symbol === "()";
+    if (start === end && !pair && "+-".includes(symbol)) {
+      if (/[+−-]/.test(value[start] ?? "")) end++;
+      else if (/[+−-]/.test(value[start - 1] ?? "")) start--;
+    }
+    const replacement = pair ? "(" + value.slice(start, end) + ")" : symbol;
+    onChange(value.slice(0, start) + replacement + value.slice(end));
+    field.focus({ preventScroll: true });
+    const caret = start + replacement.length - Number(pair);
+    requestAnimationFrame(() => field.setSelectionRange(caret, caret));
+  }
+  return <div className="min-w-0 space-y-1" onBlur={event => {
+    if (!event.currentTarget.contains(event.relatedTarget)) setEditing(false);
+  }}>
+    {editing && <svg role="img" aria-label={box ? "识别对应行，位置仅供核对" : "核对原图"}
+      className="max-h-[14dvh] w-full" viewBox={box
+        ? `${box.x0 * photo.width / 1000} ${box.y0 * photo.height / 1000} ${(box.x1-box.x0) * photo.width / 1000} ${(box.y1-box.y0) * photo.height / 1000}`
+        : `0 0 ${photo.width} ${photo.height}`}>
+      <image href={photo.url} width={photo.width} height={photo.height} />
+    </svg>}
+    {wrong && <p className="font-medium text-vermilion">先核对这一行</p>}
+    <input ref={input} type="text" aria-label={label} aria-invalid={wrong} placeholder={placeholder} value={value}
+      onFocus={event => {
+        setEditing(true);
+        const field = event.currentTarget;
+        requestAnimationFrame(() => { if (document.activeElement === field) field.scrollIntoView?.({ block: "center" }); });
+      }}
+      onChange={event => onChange(event.target.value)}
+      className="min-h-11 w-full min-w-0 rounded-ctl bg-studio-paper px-3 font-mono text-base text-text aria-invalid:ring-2 aria-invalid:ring-vermilion" />
+    {value && <MathFormulaBlock formula={value} className="text-base" />}
+    {editing && <div role="group" aria-label="修正符号" className="grid grid-cols-5 gap-1">
+      {["+", "-", "^", "_", "()"].map(symbol => <button key={symbol} type="button"
+        className="min-h-11 rounded-ctl bg-studio-panel font-mono text-base text-studio-pine"
+        onPointerDown={e => e.preventDefault()} onClick={() => insert(symbol)}>{symbol}</button>)}
+    </div>}
+  </div>;
+}
+
 export type ClosedBookAttemptSlice = Readonly<{
+  quickCheck?: boolean;
   problem: ProblemEnvelope | null;
   loadingProblem: boolean;
   isOffline: boolean;
@@ -106,7 +157,7 @@ export type ClosedBookActionsSlice = Readonly<{
   onClosePeel: () => void;
   onLockSampleDemo: () => void;
   onAskCompanion: (prompt: string) => void;
-  onSwitchProblem: (subject: WorkbenchSubject, problemId?: string) => void;
+  onSwitchProblem: (subject: WorkbenchSubject, problemId?: string, quickCheck?: boolean) => void;
   onParkDoubt: (text: string) => void;
   onSelectEstimatedScore?: (score: ExamEstimatedScore) => void;
   onRetryBlindPhoto?: () => void;
@@ -119,6 +170,19 @@ export type ClosedBookShutterProps = {
   actions: ClosedBookActionsSlice;
   suppressPrimary: boolean;
 };
+
+function QuickCheckPrompt() {
+  const [elapsed, setElapsed] = useState(false);
+  const note = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    note.current?.scrollIntoView?.({ block: "center" });
+    const timer = window.setTimeout(() => setElapsed(true), 20_000);
+    return () => window.clearTimeout(timer);
+  }, []);
+  return <p ref={note} role="status" className="mb-2 text-ui font-medium text-studio-pine">
+    {elapsed ? "按自己的节奏继续，时间不影响判分。" : "20 秒小测 · 独立写出关键一步和终值，可以继续用纸笔。"}
+  </p>;
+}
 
 /**
  * V20 Grouped-Props In-Place Closed-Book Exam Paper (<=360 LOC, replacing 47 flat props!):
@@ -153,6 +217,11 @@ export function ClosedBookShutter({ attempt, draft, actions, suppressPrimary }: 
 
   const { problem, loadingProblem, isOffline, systemError, verifiedByRules, submitting, finding, canEarnSolid, assistKind, hintState, hintBusy, hintBlockedReason, cornerPeeling, peekCard, pendingFollowUpProblemId, companionFeedback } = attempt;
   const isMath = problem?.subject !== "cs408_pages" && problem?.subject !== "cs408_tcp";
+  const offerQuickCheck = Boolean(draft.customPhoto && problem?.mathPrompt && finding?.kind === "valid" && finding.mark === "○");
+  const read = draft.customPhoto?.firstRead;
+  const untouched = read && read.originalToken === problem?.sessionToken && read.finalAnswer === draft.limitValue &&
+    read.steps.length === draft.typedSteps.length && read.steps.every((s, i) => s === draft.typedSteps[i]);
+  const errorExpression = finding?.kind === "first-error" ? finding.rows.find(row => row.state === "first-error")?.expression : null;
   const showHintLadder = Boolean(finding && finding.kind !== "valid") || hintState.unlockedLevel > 0;
   const firstErrorPaperBbox =
     !draft.customPhoto && finding?.kind === "first-error" && finding.anchor.kind === "paper_bbox"
@@ -287,6 +356,7 @@ export function ClosedBookShutter({ attempt, draft, actions, suppressPrimary }: 
                   onClosePeel={actions.onClosePeel}
                 />
               ) : null}
+              {attempt.quickCheck && !finding && canEarnSolid && <QuickCheckPrompt key={problem.problemId} />}
               <p className="pr-14 font-serif text-[17.5px] font-medium leading-relaxed text-text sm:pr-44">
                 {problem.leadText}
               </p>
@@ -464,10 +534,10 @@ export function ClosedBookShutter({ attempt, draft, actions, suppressPrimary }: 
                         firstErrorStepNumber={finding?.kind === "first-error" ? finding.firstStepNumber : null}
                         firstErrorBbox={firstErrorPaperBbox}
                         dependentBboxes={dependentPaperBboxes}
-                        ocrSuspectBbox={draft.ocrStripOpen ? problem.mathPrompt?.samplePaperDraft.suspectToken.bbox : null}
+                        ocrSuspectBbox={!draft.customPhoto && draft.ocrStripOpen ? problem.mathPrompt?.samplePaperDraft.suspectToken.bbox : null}
                         onReportMisaligned={actions.onReportMisaligned}
                       />
-                      {draft.ocrStripOpen ? (
+                      {!draft.customPhoto && draft.ocrStripOpen ? (
                         <InlineTranscriptionStrip
                           stepNumber={2}
                           currentGlyph={draft.ocrSign === "+" ? "+" : "−"}
@@ -516,29 +586,21 @@ export function ClosedBookShutter({ attempt, draft, actions, suppressPrimary }: 
                         ) : null}
                         <div className="space-y-1.5">
                           {(draft.typedSteps.length ? draft.typedSteps : [""]).map((stepVal, stepIdx) => (
-                            <input
-                              key={stepIdx}
-                              type="text"
-                              value={stepVal}
-                              onChange={e => actions.onChangeStep(stepIdx, e.target.value)}
+                            <PhotoLine key={stepIdx} photo={draft.customPhoto!} index={stepIdx} value={stepVal}
+                              wrong={Boolean(errorExpression && finding?.kind === "first-error" && finding.firstStepNumber === stepIdx + 2 &&
+                                errorExpression.replace(/\s/g, "") === stepVal.replace(/\s/g, ""))}
+                              onChange={value => actions.onChangeStep(stepIdx, value)}
                               placeholder={stepIdx === 0 ? "确认照片里的关键化简步" : `第 ${stepIdx + 1} 步推导`}
-                              aria-label={stepIdx === 0 ? "实拍照片转录化简步骤" : `实拍照片第 ${stepIdx + 1} 步`}
-                              className="min-h-9 w-full rounded-ctl bg-studio-paper px-3 font-mono text-ui text-text"
+                              label={stepIdx === 0 ? "实拍照片转录化简步骤" : `实拍照片第 ${stepIdx + 1} 步`}
                             />
                           ))}
-                          <div className="flex flex-wrap items-center gap-2">
-                            <input
-                              type="text"
-                              value={draft.limitValue}
-                              onChange={e => actions.onChangeLimitValue(e.target.value)}
-                              placeholder="终值"
-                              aria-label="实拍照片转录终值"
-                              className="min-h-9 w-28 rounded-ctl bg-studio-paper px-3 font-mono text-ui text-text"
-                            />
+                          <div className="space-y-1">
+                            <PhotoLine photo={draft.customPhoto} value={draft.limitValue} onChange={actions.onChangeLimitValue}
+                              label="实拍照片转录终值" placeholder="终值" wrong={Boolean(errorExpression?.startsWith("极限值"))} />
                             <button
                               type="button"
                               onClick={actions.onAddStep}
-                              className="min-h-9 rounded-pill border border-line-strong bg-surface px-3 text-micro font-medium text-text-2 hover:text-text"
+                              className="min-h-11 rounded-pill border border-line-strong bg-surface px-3 text-cap font-medium text-text-2 hover:text-text"
                             >
                               + 补一行步骤
                             </button>
@@ -547,7 +609,7 @@ export function ClosedBookShutter({ attempt, draft, actions, suppressPrimary }: 
                       </div>
                     ) : (
                       <p className="text-micro text-text-3">
-                        演示和照片核对都只记为练习 ○。换一道新题，独立完成后再点亮 ●。
+                        示例只记为练习 ○。换一道新题，独立完成后再点亮 ●。
                       </p>
                     )}
                   </div>
@@ -617,7 +679,7 @@ export function ClosedBookShutter({ attempt, draft, actions, suppressPrimary }: 
               />
             ) : null}
 
-            {actions.onSelectEstimatedScore ? (
+            {actions.onSelectEstimatedScore && !attempt.quickCheck ? (
               <ExamConfidenceBar
                 selected={draft.estimatedScore ?? null}
                 onSelect={actions.onSelectEstimatedScore}
@@ -752,7 +814,9 @@ export function ClosedBookShutter({ attempt, draft, actions, suppressPrimary }: 
                       <span>暂未经过规则核对 · 做完记 </span>
                       <MasteryDot solid={false} />
                     </>
-                  ) : draft.customPhoto ? (
+                  ) : draft.customPhoto && finding?.kind === "valid" && finding.mark === "●" ? (
+                    <span>首次独立核对通过 ●</span>
+                  ) : draft.customPhoto && !(untouched && canEarnSolid) ? (
                     <>
                       <span>照片核对只记为练习 </span>
                       <MasteryDot solid={false} />
@@ -779,9 +843,9 @@ export function ClosedBookShutter({ attempt, draft, actions, suppressPrimary }: 
               {finding?.kind === "valid" ? (
                 <PrimaryActionButton
                   data-craft-trigger="next"
-                  onClick={() => actions.onSwitchProblem(problem.subject)}
+                  onClick={() => actions.onSwitchProblem(problem.subject, undefined, offerQuickCheck)}
                 >
-                  换一道新变式自己做
+                  {offerQuickCheck ? "做一道 20 秒同类小测" : "换一道新变式自己做"}
                 </PrimaryActionButton>
               ) : (
                 <PrimaryActionButton

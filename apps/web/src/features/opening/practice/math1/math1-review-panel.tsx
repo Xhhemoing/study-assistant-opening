@@ -6,6 +6,7 @@ import type {
   Math1CurriculumPayload, Math1PracticeTarget, Math1ReviewReply, Math1ReviewRequest, Math1SprintPersistedState,
 } from "../math1-exam-types";
 import { MATH1_ATOM_LESSONS } from "./math1-lessons-data";
+import { requestedRetest, saveRetestEvent } from "../workbench-identity";
 
 type Props = {
   curriculum: Math1CurriculumPayload;
@@ -113,13 +114,16 @@ export function Math1ReviewPanel({ curriculum, state, syncCode, onPractice, onLe
   }, [question]);
   useEffect(() => {
     if (!reply || question) return;
+    if (details.current && reply.reviews.some(row => String(row.dueAt) === requestedRetest())) details.current.open = true;
     const upcoming = reply.reviews.flatMap(r => r.dueAt && r.dueAt > reply.now ? [r.dueAt] : []);
     if (!upcoming.length) return;
     const timer = setTimeout(() => void schedule(), Math.min(...upcoming) - reply.now + 100);
     return () => clearTimeout(timer);
   }, [reply, question, schedule]);
 
-  const reviews = [...(reply?.reviews ?? [])].sort((a, b) => (a.dueAt ?? Infinity) - (b.dueAt ?? Infinity));
+  const appointment = requestedRetest();
+  const reviews = [...(reply?.reviews ?? [])].sort((a, b) => Number(String(b.dueAt) === appointment) -
+    Number(String(a.dueAt) === appointment) || (a.dueAt ?? Infinity) - (b.dueAt ?? Infinity));
   const missed = practiced.find(item => state.ledger[item.id]?.outcome === "retry" &&
     !reviews.some(r => r.atomId === item.atomId && r.lastPassedAt !== undefined &&
       r.lastPassedAt >= practiceAttemptTime(state.ledger[item.id]!)));
@@ -177,7 +181,7 @@ export function Math1ReviewPanel({ curriculum, state, syncCode, onPractice, onLe
           <p className="my-1 text-xs text-text-2">即时练习只记录本次表现。闭卷复测会改变题目条件，计算和判断都对才通过。限一次提交，中途退出需等下次换题。</p>
           {reviews.map(r => (
             <div key={r.atomId} className="flex flex-wrap items-center justify-between gap-2 py-1.5 text-xs">
-              <span>{title(r.atomId)}</span>
+              <span>{String(r.dueAt) === requestedRetest() ? "日历预约的复测" : title(r.atomId)}</span>
               {r.longTermMastered ? <span className="text-verified">● 已通过 48h 长期复测 · {formatTime(r.updatedAt)}</span>
                 : r.dueAt === null ? <span className="text-text-3">待排期复测</span>
                 : r.dueAt > reply!.now ? <>
@@ -189,6 +193,8 @@ export function Math1ReviewPanel({ curriculum, state, syncCode, onPractice, onLe
                     : r.sprintPassed ? <span className="text-studio-pine">即时练习 · 答对（考前已过，待 48h 长期巩固）</span>
                     : r.warmup && <span>即时练习 · 答对</span>}
                   <span>可复测时间 {formatTime(r.dueAt)}</span>
+                  <button type="button" className="min-h-11 text-studio-pine underline underline-offset-4"
+                    onClick={() => saveRetestEvent(r.dueAt!, location.pathname === "/try" ? "/try?mode=math1" : "/opening/practice?discipline=math")}>加入日历</button>
                 </>
                 : <button type="button" className="min-h-10 rounded-md bg-studio-pine px-3 text-studio-on-pine"
                     disabled={busy} onClick={() => void send({ type: "begin", atomId: r.atomId })}>开始复测 {r.atomId}</button>}

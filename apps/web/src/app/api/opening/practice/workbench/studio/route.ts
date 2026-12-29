@@ -145,7 +145,9 @@ export async function POST(request: Request): Promise<Response> {
   try {
     const raw = (await request.json()) as unknown;
     const parsed = studioRequestSchema.parse(raw);
-    const { learnerKey, shouldSetCookie } = resolveWorkbenchLearnerIdentity(request);
+    const identity = await resolveWorkbenchLearnerIdentity(request);
+    if (identity instanceof Response) return identity;
+    const { learnerKey, shouldSetCookie } = identity;
     const resHeaders = buildWorkbenchLearnerHeaders(learnerKey, shouldSetCookie);
 
     if (parsed.action === "set_closed_book_state") {

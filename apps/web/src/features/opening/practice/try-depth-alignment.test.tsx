@@ -4,6 +4,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getMath1Curriculum } from "./math1/math1-curriculum-loader";
 import { PracticeWorkbenchHost } from "./practice-workbench-host";
+import { createInitialLoopState, loadWorkbenchLoopState, saveWorkbenchLoopState } from "./workbench-local-store";
+import { DepthScaleControl, practiceDepth, selectPracticeDepth } from "../assistant/depth-scale-control";
 import { getPrimarySourcesForAtom } from "./studio-primary-sources";
 import { ATOM_DEPTH_PROFILES } from "./v19/atom-depth-content";
 import { buildKnowledgeGraphWithMaterials } from "./knowledge-atom-graph";
@@ -62,6 +64,27 @@ describe("Public /try & Study Workbench depth alignment, single topbar, and per-
       expect(profile!.deepRigorous.counterexample.length).toBeGreaterThan(10);
     }
     expect(getPrimarySourcesForAtom("user.custom.unrelated_topic")).toEqual([]);
+  });
+
+  it("reads existing preferences and keeps L5 when practice is already deep", async () => {
+    localStorage.setItem("aistudy.study_depth.v1", "deep");
+    await act(async () => root.render(<DepthScaleControl />));
+    const level = () => host.querySelector("[data-depth-scale]")?.getAttribute("data-depth-scale");
+    expect(level()).toBe("4");
+    act(() => host.querySelectorAll("button")[4]!.click());
+    act(() => selectPracticeDepth("deep"));
+    expect(level()).toBe("5");
+    expect(practiceDepth(5)).toBe("deep");
+    act(() => selectPracticeDepth("shallow"));
+    expect(level()).toBe("1");
+    expect(localStorage.getItem("aistudy:study-depth:v1")).toBe("1");
+  });
+
+  it("keeps the photo transcript as practice after the original photo has left memory", () => {
+    const draft = { problemId: "lf1_3_2", subject: "math_lf1", draftMode: "paper", photoTranscription: true,
+      typedSteps: ["x + 2"], limitValue: "5", cs408Claims: [], updatedAt: Date.now() } as const;
+    saveWorkbenchLoopState({ ...createInitialLoopState(), draftSnapshot: draft, courseDraftSnapshots: { math: draft } });
+    expect(loadWorkbenchLoopState().courseDraftSnapshots?.math).toMatchObject({ typedSteps: ["x + 2"], practiceOnly: true, photoTranscription: true });
   });
 
   it("/try?mode=math1 mounts ONE unified topbar bound to Math I, zero nested nav bar, zero rogue range slider, and true 浅/中/深 modulation without kicking out", async () => {

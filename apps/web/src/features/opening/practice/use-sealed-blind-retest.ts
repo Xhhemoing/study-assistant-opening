@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import type { StudyBoundary, VariantFamily } from "@aistudy/domain";
 import { z } from "zod";
 import type { SealedSubmitCommand, SealedSubmitOutcome } from "./study-template-shell";
-import { retestDiscipline, workbenchUrl, type DueBlindSlot } from "./workbench-identity";
+import { retestDiscipline, workbenchHeaders, workbenchUrl, type DueBlindSlot } from "./workbench-identity";
 
 const issuedSchema = z.object({
   status: z.literal("ready"),
@@ -63,7 +63,7 @@ export function useSealedBlindRetest() {
     try {
       const res = await fetch(workbenchUrl("blind-variant"), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: workbenchHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ action: "issue", family: slot.family, problemId: slot.problemId }),
       });
       const raw = await res.json();
@@ -88,7 +88,7 @@ export function useSealedBlindRetest() {
     const { family, problemId } = session.slot;
     const res = await fetch(workbenchUrl("blind-variant"), {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: workbenchHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
         action: "submit", family, problemId, itemId: cmd.itemId,
         reservationToken: session.issued.reservationToken, mutationId: cmd.mutationId,

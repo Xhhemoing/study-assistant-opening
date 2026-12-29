@@ -10,9 +10,11 @@ import {
  * from server-verified conclusions so clients can never forge ● mastery marks.
  */
 export async function GET(request: Request): Promise<Response> {
-  const { learnerKey, shouldSetCookie } = resolveWorkbenchLearnerIdentity(request);
+  const identity = await resolveWorkbenchLearnerIdentity(request);
+  if (identity instanceof Response) return identity;
+  const { learnerKey, shouldSetCookie } = identity;
   const snapshot = getDefaultWorkbenchLedgerStore().getSnapshot(learnerKey);
-  return Response.json(snapshot, {
+  return Response.json(identity.workspaceId ? { ...snapshot, learnerKey: undefined } : snapshot, {
     status: 200,
     headers: buildWorkbenchLearnerHeaders(learnerKey, shouldSetCookie),
   });

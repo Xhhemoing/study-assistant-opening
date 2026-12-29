@@ -547,6 +547,14 @@ export async function enforceExplanationComplianceOnce(input: {
   const opening = input.question?.match(/(?:以|用)\s*(「[^「」\n]{1,32}」|【[^【】\n]{1,32}】)\s*开头/u)?.[1];
   const clean = (raw: string) => {
     let text = stripDecorativeEmojis(raw.trim());
+    if (input.mode === "explain" && /(?:别|不要|不用|无需|不必)(?:再|继续|在结尾)?(?:反问|追问|提问|问我)/u.test(intent.request)) {
+      // Remove a trailing invitation only. Questions in the derivation, code, and sources belong to the answer.
+      const tail = text.match(/(?:^|[。！!]\s*|\n+)((?:你(?:能|想|要|会|觉得|愿意|可以|看懂|明白|还有)|要不要|需要我|接下来你|请你|试试看|还想|能不能|是否需要)[^。？！?！\n`$【】[\]]{0,100}[？?]\s*)+$/u);
+      if (tail && tail.index && !text.includes("```")) {
+        const before = text.slice(0, tail.index + Number(/^[。！!]/u.test(tail[0]))).trimEnd();
+        if (before) text = before;
+      }
+    }
     // A model may invent a final "pitfall" after it has already checked the solution.
     // Only omit an isolated, unsolicited aside. Keep derivations, sources and learner preferences.
     if (input.mode === "explain" && input.contract.learnerStage === "standard"

@@ -422,7 +422,7 @@ export function UnifiedStudioShell({
                   type="button"
                   data-testid="topbar-mastery-pill"
                   aria-expanded={legendOpen}
-                  title="点击查看 ●（真会）和 ○（练过）的含义"
+                  title="查看独立做对和练过的记录"
                   aria-label={`真会 ${solidCount} 题，练过待巩固 ${practicedCount} 题，点击查看说明`}
                   onClick={() => {
                     setScopeOpen(false);
@@ -449,15 +449,17 @@ export function UnifiedStudioShell({
                     >
                       <p className="font-semibold text-text">为什么把做题记录分成 ● 和 ○？</p>
                       <p className="text-text-2">
-                        <strong className="block text-studio-pine">● 真会了（{solidCount} 题）</strong>
-                        闭卷时第一次提交就答对了。
+                        <strong className="block text-studio-pine">● 独立做对（{solidCount} 题）</strong>
+                        闭卷首答正确。隔两天换一道题，看看自己是否真会了。
                       </p>
                       <p className="text-text-2">
                         <strong className="block text-warn">○ 练过了（{practicedCount} 题）</strong>
                         看过提示、查过公式或订正后做对，可再用新题检验。
                       </p>
                       <p className="border-t border-line-hair pt-1.5 text-micro text-text-3">
-                        注：演武台草稿与随手记保存在当前设备本地，自建课程与全局资料库位于顶部主导航。
+                        草稿和随手记保存在这台设备。登录后可查看
+                        <Link href="/opening/review?tab=retests" className="inline-flex min-h-11 items-center text-studio-pine underline">讲义复测</Link>和
+                        <Link href="/opening/courses" className="inline-flex min-h-11 items-center text-studio-pine underline">课程记录</Link>。
                       </p>
                     </div>
                   </>

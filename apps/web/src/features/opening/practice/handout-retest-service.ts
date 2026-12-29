@@ -3,6 +3,7 @@ import { handoutRetests } from "@aistudy/database";
 import { ExamTableError, proofGuideFields } from "@aistudy/domain";
 import { z } from "zod";
 import { tryResolveMath1TutorContext } from "./math1-cloud-service";
+import { recordCoverageGaps } from "../public-try/partner-cohort";
 import {
   compileAndSealExamPack, gradeCompiledExamItem, matchesPlan, openCompiledVariant, readHandout, sealHandout, variantReceipt,
 } from "./exam-pack-vault-service";
@@ -57,6 +58,7 @@ export async function handoutAction(request: Request, data: HandoutAction) {
       if (vaultToken.length > 32_000) return reply({ error: "解析较长，请分段导入。 Please import shorter sections." }, 413);
       // Guided prompts can disclose the proof strategy before the student asks for help.
       const items = publicPack.items.map(item => item.freeProof ? { ...item, fields: undefined } : item);
+      if (session?.scope) recordCoverageGaps(session.scope.workspaceId, items);
       return reply({ adaptation: publicPack.adaptation, publicPack: { ...publicPack, items }, vaultToken });
     } catch (error) {
       if (error instanceof ExamTableError) return reply({ error: error.message }, 400);

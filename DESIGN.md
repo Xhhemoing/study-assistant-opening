@@ -9,19 +9,20 @@ epistemic_ink: strict
 banned_hex: [#6366f1, #7c3aed, #8b5cf6, #a855f7, #ec4899, #d946ef, #00ff00]
 ---
 
-# AIstudy Visual & Interaction Contract (V11 · Kyoto Warm Xuan)
+# AIstudy Visual & Interaction Contract (xueye-studio)
 
 > Executable design contract enforced by `craft-lint.mjs` (v3.1) and `t3-gate:visual_gate` (CDP + 6-frame contact filmstrip). Product scope remains locked to `docs/PROJECT_CHARTER.md` (18+ Kaoyan Advanced Math + CS 408).
 
 ## 1. Single Paper World (Zero Parallel Themes)
-- **Three-Step Xuan Luminance**: Base `#F6F3EB` → Float `#FAF9F5` → Recessed Well `#EDE9DF`. Separate regions by luminance and hairline rules instead of nested SaaS bordered cards (`max bordered nesting <= 2`).
+- Use the studio tokens in `apps/web/src/app/tailwind.css`. Paper, panel and well use `#faf7f0`, `#fdfbf7` and `#f2ede3` in light mode. Use their theme counterparts in dark mode. Separate regions by luminance and hairlines (`max bordered nesting <= 2`).
+- The assistant, classroom and practice share one explanation preference. Practice shows L1 as shallow, L2–3 as standard and L4–5 as deep. Opening a view preserves the exact selection.
 - **Optical & Type Discipline**: Reading column locked to `64ch` (`max-w-[64ch]`); headings use crisp serif (`>=17px`, never `<15px` CJK serif, zero faux CJK italic); all problem numbers, steps, timers, and scrubbable values enforce `tabular-nums`.
 
 ## 2. Three-Ink Four-Channel Ownership (`epistemic_ink: strict`)
 Every epistemic block binds four orthogonal channels (color + border style + natural Chinese label + `data-ink-owner` / `data-epistemic-tier`) so ownership remains 100% legible in grayscale:
-- `user` / `draft-blind`: Personal dark ink `#181A19` (`>=14:1`) + `2px solid` left rule (`盲转录原稿`).
-- `ai` / `zero-weight-hint`: Assisted light ink `#5B605D` (`>=5.4:1`) + `2px dashed` left rule (`受助分步提示 · 本轮不计入独立掌握`). **Hard UI invariant**: `owner="ai"` never renders a bamboo-green seal.
-- `verified` / `verified-hollow | verified-solid`: Bamboo green `#2D6A4F` square seal (`160ms` stamp curve). Assisted turns cap at `verified-hollow`; only unassisted verification or 48h blind retest promotes to `verified-solid`.
+- `user` / `draft-blind` uses text ink `#1f1e1b` (`>=14:1`) + `2px solid` left rule (`盲转录原稿`).
+- `ai` / `zero-weight-hint` uses secondary ink `#3e3b36` (`>=5.4:1`) + `2px dashed` left rule (`受助分步提示 · 本轮不计入独立掌握`). `owner="ai"` never renders a verification seal.
+- `verified` / `verified-hollow | verified-solid` uses pine `#1e5e56` in light mode and `#5ab5a6` in dark mode (`160ms` stamp curve). Assisted turns cap at `verified-hollow`. Only unassisted verification or an independent 48h blind retest promotes to `verified-solid`.
 
 ## 3. Compositor Physics & Reading-Anchor Conservation
 - **Compositor-Only Motion**: Animate only `transform` and `opacity` (never `transition-all` or `width/height/margin/left/top`). Use `SHOJI_SPRING_EASING` (`240ms` enter / `160ms` exit / `40ms` repeat collapse within `3s`) and `prefers-reduced-motion` instant fallback.

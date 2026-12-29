@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Anchor, ArrowRight, ArrowUpRight, ChevronDown, HelpCircle, Search, X } from "lucide-react";
 import { PrimaryActionButton, PrimaryActionLayer } from "@aistudy/ui";
 import { GentleReviewSurface } from "../gentle-surfaces";
+import { requestedRetest, saveRetestEvent } from "../workbench-identity";
 import {
   projectLensForFocal,
   resolveAtomMasteryStatus,
@@ -31,7 +32,7 @@ export type CompassConstellationLensProps = {
   subjectMasteryMap: Partial<Record<WorkbenchSubject, "solid" | "practiced">>;
   pendingReviewCards: readonly PersistedReviewCard[];
   dueRetestHooks: readonly PersistedRetestHook[];
-  nextRetestAt: number | undefined;
+  nextRetest: PersistedRetestHook | undefined;
   dailyCap: number;
   reviewedTodayCount: number;
   parkedQuestions: readonly StudioParkedQuestion[];
@@ -80,7 +81,7 @@ export function CompassConstellationLens({
   subjectMasteryMap,
   pendingReviewCards,
   dueRetestHooks,
-  nextRetestAt,
+  nextRetest,
   dailyCap,
   reviewedTodayCount,
   parkedQuestions,
@@ -152,7 +153,8 @@ export function CompassConstellationLens({
     return pendingReviewCards.filter(c => isSubjectInScope(c.sourceSubject, courseScope));
   }, [pendingReviewCards, courseScope]);
 
-  const due = dueRetestHooks[0];
+  const requested = requestedRetest();
+  const due = dueRetestHooks.find(row => String(row.dueAt) === requested) ?? dueRetestHooks[0];
 
   const openDoubts = useMemo(
     () =>
@@ -402,7 +404,7 @@ export function CompassConstellationLens({
         >
           <div>
             <p className="text-cap font-semibold text-studio-pine">
-              可以复测了 · {due.conceptTitle}
+              {String(due.dueAt) === requested ? "预约的闭卷复测已开放" : `可以复测了 · ${due.conceptTitle}`}
             </p>
             <p className="mt-0.5 text-cap text-text-2">
               今天换一道同考点的题，试试独立完成。
@@ -418,13 +420,16 @@ export function CompassConstellationLens({
             <ArrowRight size={13} aria-hidden="true" />
           </button>
         </div>
-      ) : nextRetestAt !== undefined ? (
+      ) : nextRetest ? (
         <p data-testid="retest-cooling-hint" className="text-cap tabular-nums text-text-2">
-          下次复测 · <time dateTime={new Date(nextRetestAt).toJSON() ?? undefined}>
-            {new Date(nextRetestAt).toLocaleString("zh-CN", {
+          下次复测 · <time dateTime={new Date(nextRetest.dueAt).toJSON() ?? undefined}>
+            {new Date(nextRetest.dueAt).toLocaleString("zh-CN", {
               month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false,
             })}
           </time>
+          <button type="button" className="ml-2 min-h-11 text-studio-pine underline underline-offset-4"
+            onClick={() => saveRetestEvent(nextRetest.dueAt, (location.pathname === "/try" ? "/try" : "/opening/practice") +
+              "?view=studio" + (nextRetest.subject.startsWith("cs408") ? "&discipline=cs408" : ""))}>加入日历</button>
         </p>
       ) : null}
 

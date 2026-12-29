@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { PrimaryActionButton } from "@aistudy/ui";
+import type { ProblemEnvelope } from "./workbench-contract";
 
 const MAX_CAPTURE_IMAGE_BYTES = 8 * 1024 * 1024;
 const MIN_CAPTURE_WIDTH = 120;
@@ -32,6 +33,7 @@ export function inspectCapturedPromptInput(raw: string): {
 
 export type GlobalCaptureOverlayProps = {
   open: boolean;
+  currentProblem?: ProblemEnvelope | null;
   initialText?: string;
   initialFile?: File | null;
   onClose: () => void;
@@ -71,6 +73,7 @@ function computeDeterministicPhotoDigest(dataUrl: string): string {
  */
 export function GlobalCaptureOverlay({
   open,
+  currentProblem,
   initialText = "",
   initialFile = null,
   onClose,
@@ -108,6 +111,11 @@ export function GlobalCaptureOverlay({
 
   if (!open) return null;
 
+  const math = currentProblem?.mathPrompt;
+  const activePrompt = currentProblem?.capturedPromptText ?? (math
+    ? `lim(x→${math.approachPoint}) (${math.numeratorPretty}) / (${math.denominatorPretty})`
+    : currentProblem?.cs408TcpPrompt?.sequenceSummary ?? currentProblem?.cs408Prompt?.sequenceSummary);
+  const prompt = capturedText.trim() || activePrompt;
   const promptCheck = inspectCapturedPromptInput(capturedText);
   const urlBlocked = promptCheck.kind === "url_unsupported" && !preview;
 
@@ -230,11 +238,7 @@ export function GlobalCaptureOverlay({
         >
           <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
             <span className="text-ui-lg text-text-2">
-              {preview
-                ? "原图预览（请自行拍/截掉答案区 · 未识别图绝不乱画红圈）"
-                : capturedText.trim()
-                  ? "已输入题干预览 · 交卷前隐藏考点"
-                  : "内置示例题预览 · 交卷前隐藏考点"}
+              {capturedText.trim() ? "新题题干" : activePrompt ? "正在解的题" : "本节练习"}
             </span>
             <label className="studio-v11-keycap inline-flex min-h-9 cursor-pointer items-center rounded-pill px-3.5 text-ui font-medium text-text hover:text-studio-pine focus-within:outline-2 focus-within:outline-focus-ring">
               <span>拍照</span>
@@ -256,22 +260,19 @@ export function GlobalCaptureOverlay({
               />
             </label>
           </div>
-          {preview ? (
+          <div className="break-words font-[family-name:var(--font-math)] text-[19px] text-text">
+            {prompt || "未填写题干时，将沿用本节练习。"}
+          </div>
+          {preview && (
             <img
               src={preview.url}
               alt="待送入做题台的题图裁切预览"
               className="mt-2 max-h-52 w-full rounded-ctl object-contain"
             />
-          ) : (
-            <div className="font-[family-name:var(--font-math)] text-[19px] text-text">
-              {capturedText.trim()
-                ? capturedText.trim()
-                : "求极限：lim (x→−2) (x² + 5x + 6) / (x + 2)"}
-            </div>
           )}
           <div className="mt-3 border-t border-line pt-2.5">
             <label className="block text-ui font-medium text-text-2">
-              或直接粘贴 / 输入题目公式（支持 Ctrl+V 粘贴截图；自动接入 284 题规则库与开放有理/根式极限符号判分）：
+              换题时在这里粘贴题干或公式
               <textarea
                 ref={promptInputRef}
                 rows={2}
@@ -344,8 +345,8 @@ export function GlobalCaptureOverlay({
 
         <p className="mb-4 text-ui text-text-2">
           {preview
-            ? "照片用于核对草稿。请确认上方题干是你正在解的题，识别出的步骤可以修改。"
-            : "选择本地题图或输入题干算式后，可在做题台逐行核对首个错步。"}
+            ? "请确认草稿和题干对应。识别后可以逐行修改。"
+            : "可直接粘贴截图。规则库以外的题需要自行核对，记为练习 ○。"}
         </p>
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line pt-3.5">
@@ -358,7 +359,7 @@ export function GlobalCaptureOverlay({
           </button>
           <PrimaryActionButton
             ref={commitBtnRef}
-            disabled={decodingFile || urlBlocked || Boolean(fileError && !capturedText.trim())}
+            disabled={decodingFile || urlBlocked || Boolean(!capturedText.trim() && (fileError || (currentProblem && !preview)))}
             onClick={() =>
               onCommitCapture({
                 hasDraft: false,

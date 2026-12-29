@@ -3,6 +3,42 @@ import { challenges, gradeTry, readTryReceipt, storageKey, type TryReceipt } fro
 const handoffEndpoint = "/api/opening/public-try/misconception-handoff";
 export const handoffStorageKey = "opening:public-try:handoff:v1";
 
+let pageKey: string | undefined;
+export function readOrCreateAnonClientKey(): string {
+  if (typeof window === "undefined") return "ssr";
+  const keyName = "opening:try-anon-client:v1";
+  try {
+    const existing = window.localStorage.getItem(keyName);
+    if (existing && /^[a-z0-9]{8,32}$/.test(existing)) return existing;
+    const next = Math.random().toString(36).slice(2, 14) + Date.now().toString(36).slice(-6);
+    window.localStorage.setItem(keyName, next);
+    return next;
+  } catch {
+    return pageKey ??= Math.random().toString(36).slice(2) + Date.now().toString(36);
+  }
+}
+
+export async function postCohortEvent(payload: Record<string, unknown>): Promise<boolean> {
+  try {
+    const response = await fetch("/api/opening/public-try/cohort", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+      keepalive: true,
+    });
+    if (!response.ok) return false;
+    const receipt: unknown = await response.json();
+    return typeof receipt === "object" && receipt !== null && "ok" in receipt && receipt.ok === true;
+  } catch {
+    // The server may already have counted this attempt. Never replay it blindly.
+    return false;
+  }
+}
+
+export function recordTryVisit(stage: "opened" | "registeredPage" | "imported") {
+  void postCohortEvent({ kind: "visit", stage, clientKey: readOrCreateAnonClientKey() });
+}
+
 export type TryHandoffRequestInput = {
   challenge: string;
   step: number;

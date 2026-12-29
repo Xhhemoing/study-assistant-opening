@@ -130,9 +130,11 @@ export async function handleStructuralBlindVariant(
 ): Promise<Response> {
   // Only an explicit sync-code session uses a separate ledger from verify and ledger.
   const sync = input.syncCode ? await resolveMath1SyncIdentity(request, input.syncCode) : null;
-  const { learnerKey, shouldSetCookie } = sync?.mode === "sync_code"
+  const identity = sync?.mode === "sync_code"
     ? { learnerKey: sync.scopeHash, shouldSetCookie: false }
-    : resolveWorkbenchLearnerIdentity(request);
+    : await resolveWorkbenchLearnerIdentity(request);
+  if (identity instanceof Response) return identity;
+  const { learnerKey, shouldSetCookie } = identity;
   const headers = buildWorkbenchLearnerHeaders(learnerKey, shouldSetCookie);
   const ledger = deps.ledger ?? getDefaultWorkbenchLedgerStore();
   const now = (deps.nowMs ?? Date.now)();

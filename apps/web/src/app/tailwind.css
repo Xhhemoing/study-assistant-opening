@@ -176,8 +176,6 @@
   --duration-exit: 150ms;
   --duration-emphasis: 500ms;
   --ease-bounce: cubic-bezier(.34, 1.36, .64, 1);
-  --blur-soft: 2px;
-  --blur-page: 3px;
   --distance-page: 8px;
   --distance-text: 4px;
   --animate-fade-in: fade-in var(--duration-enter) var(--ease-standard) both;
@@ -201,22 +199,22 @@
   @keyframes pop-out { from { opacity: 1; transform: none; } to { opacity: 0; transform: scale(0.97); } }
   @keyframes sheet-in { from { transform: translateY(100%); } to { transform: none; } }
   @keyframes sheet-out { from { transform: none; } to { transform: translateY(100%); } }
-  @keyframes slide-in { from { opacity: 0; transform: translateX(var(--distance-page)); filter: blur(var(--blur-soft)); } to { opacity: 1; transform: none; filter: none; } }
-  @keyframes panel-in { from { opacity: 0; transform: translateX(12px); filter: blur(var(--blur-soft)); } to { opacity: 1; transform: none; filter: none; } }
-  @keyframes text-in { from { opacity: 0; transform: translateY(var(--distance-text)); filter: blur(var(--blur-soft)); } to { opacity: 1; transform: none; filter: none; } }
+  @keyframes slide-in { from { opacity: 0; transform: translateX(var(--distance-page)); } to { opacity: 1; transform: none; } }
+  @keyframes panel-in { from { opacity: 0; transform: translateX(12px); } to { opacity: 1; transform: none; } }
+  @keyframes text-in { from { opacity: 0; transform: translateY(var(--distance-text)); } to { opacity: 1; transform: none; } }
   @keyframes settle { from { background-color: var(--color-accent-soft); } to { background-color: transparent; } }
   @keyframes draw { from { stroke-dashoffset: 24; } to { stroke-dashoffset: 0; } }
-  @keyframes check-in { from { opacity: 0; transform: translateY(6px) rotate(-60deg) scale(0.8); filter: blur(6px); } to { opacity: 1; transform: none; filter: none; } }
+  @keyframes check-in { from { opacity: 0; transform: translateY(6px) rotate(-60deg) scale(0.8); } to { opacity: 1; transform: none; } }
   @keyframes shake { 0%, 100% { transform: none; } 20% { transform: translateX(-8px); } 40% { transform: translateX(6px); } 60% { transform: translateX(-4px); } 80% { transform: translateX(2px); } }
-  @keyframes toast-in { from { opacity: 0; transform: translateY(-8px) scale(0.98); filter: blur(var(--blur-soft)); } to { opacity: 1; transform: none; filter: none; } }
+  @keyframes toast-in { from { opacity: 0; transform: translateY(-8px) scale(0.98); } to { opacity: 1; transform: none; } }
   @keyframes shimmer-text { from { background-position: 100% 0; } to { background-position: -100% 0; } }
   @keyframes badge-pop { 0% { opacity: 0; transform: translate(-3px, 3px) scale(0.6); } 100% { opacity: 1; transform: none; } }
-  @keyframes vt-out { to { opacity: 0; filter: blur(var(--blur-soft)); } }
-  @keyframes vt-in { from { opacity: 0; filter: blur(var(--blur-soft)); } }
-  @keyframes vt-forward-out { to { opacity: 0; transform: translateX(calc(var(--distance-page) * -1)); filter: blur(var(--blur-page)); } }
-  @keyframes vt-forward-in { from { opacity: 0; transform: translateX(var(--distance-page)); filter: blur(var(--blur-page)); } }
-  @keyframes vt-back-out { to { opacity: 0; transform: translateX(var(--distance-page)); filter: blur(var(--blur-page)); } }
-  @keyframes vt-back-in { from { opacity: 0; transform: translateX(calc(var(--distance-page) * -1)); filter: blur(var(--blur-page)); } }
+  @keyframes vt-out { to { opacity: 0; } }
+  @keyframes vt-in { from { opacity: 0; } }
+  @keyframes vt-forward-out { to { opacity: 0; transform: translateX(calc(var(--distance-page) * -1)); } }
+  @keyframes vt-forward-in { from { opacity: 0; transform: translateX(var(--distance-page)); } }
+  @keyframes vt-back-out { to { opacity: 0; transform: translateX(var(--distance-page)); } }
+  @keyframes vt-back-in { from { opacity: 0; transform: translateX(calc(var(--distance-page) * -1)); } }
 }
 
 /* Existing components keep working while they migrate to the canonical names. */
@@ -878,23 +876,19 @@
   animation: vermilion-arc-draw 240ms var(--ease-out-expo) both;
 }
 
-/* AgentLog 生长式轨迹：文字底先柔焦上浮落地（420ms，容器撑开略快，见 Collapse）。 */
+/* AgentLog 生长式轨迹：文字上浮淡入（420ms，容器撑开略快，见 Collapse）。 */
 @keyframes log-reveal {
-  from { opacity: 0; transform: translateY(4px); filter: blur(6px); }
-  to { opacity: 1; transform: none; filter: none; }
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
 }
 @utility log-reveal {
   animation: log-reveal 420ms var(--ease-out-expo) both;
 }
 
-/* 段落级柔焦落字（BoardUI AgentMessage）：ReplyTextGroup 由 opacity-0 → opacity-100 时
-   柔和浮现，取代硬切换。不加重排：段落是行内文本，只过渡 opacity / filter，不加 transform。 */
 @utility prose-reveal {
   & [data-reply-text-group] {
-    transition: opacity 320ms var(--ease-out-expo), filter 320ms var(--ease-out-expo);
+    transition: opacity 320ms var(--ease-out-expo);
   }
-  & [data-reply-text-group][class~="opacity-0"] { filter: blur(4px); }
-  & [data-reply-text-group][class~="opacity-100"] { filter: none; }
 }
 
 /* ===== 3D 复习闪卡（Batch 3）：真实体翻面 + 语义方向退场 =====
@@ -1034,14 +1028,14 @@ html[data-nav-direction="local"]::view-transition-old(*):only-child, html[data-n
 
 
 /* ===== 工作台原生进出场（@starting-style）与折叠 =====
-   命令面板等原生 <dialog>：打开时从 97% 缩放 + 模糊淡入，关闭快（开慢关快 250/150）。
+   命令面板等原生 <dialog>：打开时从 97% 缩放淡入，关闭快（开慢关快 250/150）。
    不支持 @starting-style 的浏览器直接出现，不影响功能；减少动效时全局规则把时长压到 1ms。 */
 [data-app-shell] dialog[open], [data-app-shell] dialog[open]::backdrop {
-  transition: opacity var(--duration-enter) var(--ease-out-expo), transform var(--duration-enter) var(--ease-out-expo), filter var(--duration-enter) var(--ease-out-expo), overlay var(--duration-exit) allow-discrete, display var(--duration-exit) allow-discrete;
+  transition: opacity var(--duration-enter) var(--ease-out-expo), transform var(--duration-enter) var(--ease-out-expo), overlay var(--duration-exit) allow-discrete, display var(--duration-exit) allow-discrete;
 }
-[data-app-shell] dialog[open] { opacity: 1; transform: none; filter: none; }
+[data-app-shell] dialog[open] { opacity: 1; transform: none; }
 @starting-style {
-  [data-app-shell] dialog[open] { opacity: 0; transform: translateY(6px) scale(0.97); filter: blur(var(--blur-soft)); }
+  [data-app-shell] dialog[open] { opacity: 0; transform: translateY(6px) scale(0.97); }
   [data-app-shell] dialog[open]::backdrop { opacity: 0; }
 }
 /* 折叠块（<details>）按内容真实高度展开；不支持 ::details-content 时保持原样瞬时展开 */
@@ -1054,7 +1048,7 @@ html[data-nav-direction="local"]::view-transition-old(*):only-child, html[data-n
   [data-app-shell] details[open]::details-content { block-size: auto; opacity: 1; }
 }
 /* 分栏：新打开的栏从右侧轻推入；拖动分隔线时去掉过渡，松手后宽度回到吸附点用弹簧曲线 */
-@keyframes column-in { from { opacity: 0; transform: translateX(16px); filter: blur(var(--blur-soft)); } to { opacity: 1; transform: none; filter: none; } }
+@keyframes column-in { from { opacity: 0; transform: translateX(16px); } to { opacity: 1; transform: none; } }
 @utility animate-column-in { animation: column-in var(--duration-enter) var(--ease-out-expo) both; }
 [data-split-separator] { transition: background-color var(--duration-micro) var(--ease-standard); }
 [data-split-group][data-settling="true"] > [data-panel] { transition: flex-grow var(--duration-panel) var(--ease-spring), flex-basis var(--duration-panel) var(--ease-spring); }
@@ -1171,11 +1165,6 @@ html[data-nav-direction="local"]::view-transition-old(*):only-child, html[data-n
     backdrop-filter: none;
   }
 }
-.studio-v11-thread {
-  height: 1.5px;
-  background-color: var(--color-studio-pine);
-  transform-origin: left center;
-}
 .studio-v11-lens {
   background-color: color-mix(in srgb, var(--color-studio-well) 74%, transparent);
   -webkit-backdrop-filter: blur(12px) saturate(1.4);
@@ -1248,11 +1237,6 @@ html[data-nav-direction="local"]::view-transition-old(*):only-child, html[data-n
   background-color: var(--color-studio-pine-soft);
   border-bottom-style: solid;
   border-bottom-color: var(--color-studio-pine);
-}
-.studio-v11-dot-grid {
-  background-color: color-mix(in srgb, var(--color-studio-panel) 84%, transparent);
-  background-image: radial-gradient(color-mix(in srgb, var(--color-line-strong) 48%, transparent) 0.85px, transparent 0.85px);
-  background-size: 24px 24px;
 }
 .studio-v11-keycap {
   background-color: var(--glass-surface, var(--color-surface));

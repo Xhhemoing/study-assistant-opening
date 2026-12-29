@@ -45,28 +45,6 @@ export const STUDY_DEPTH_OPTIONS: readonly StudyDepthMeta[] = [
   },
 ];
 
-const STUDY_DEPTH_STORAGE_KEY = "aistudy.study_depth.v1";
-
-export function loadStoredStudyDepth(): StudyDepth {
-  if (typeof window === "undefined") return "standard";
-  try {
-    const raw = window.localStorage.getItem(STUDY_DEPTH_STORAGE_KEY);
-    if (raw === "shallow" || raw === "standard" || raw === "deep") return raw;
-  } catch {
-    // ignore storage restrictions
-  }
-  return "standard";
-}
-
-export function saveStoredStudyDepth(depth: StudyDepth): void {
-  if (typeof window === "undefined") return;
-  try {
-    window.localStorage.setItem(STUDY_DEPTH_STORAGE_KEY, depth);
-  } catch {
-    // ignore storage restrictions
-  }
-}
-
 export type SprintTopbarTab = Readonly<{
   id: string;
   label: string;

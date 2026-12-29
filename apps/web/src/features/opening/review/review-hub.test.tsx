@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act } from "react";
+import { createInitialLoopState } from "../practice/workbench-local-store";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -171,6 +172,20 @@ afterEach(async () => {
   host.remove();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("keeps device retests anonymous and links the due 408 paper without mixing it into the course grade", async () => {
+  mockListDue.mockResolvedValue([]);
+  const key = "aistudy.workbench.loop.v1:verified-review-reentry-test";
+  const row = { id: "r1", originalProblemId: "p1", followUpProblemId: "p2", subject: "cs408_pages", nodeId: "n1",
+    conceptTitle: "不提前透露的考点", createdDayKey: "2026-12-16", createdAt: 1, dueAt: 1000 };
+  localStorage.setItem(key, JSON.stringify({ ...createInitialLoopState(), retestHooks: [row] }));
+  try {
+    await act(async () => root.render(<ReviewHub initialTab="retests" />));
+    expect(host.textContent).toContain("本机闭卷复测");
+    expect(host.textContent).not.toMatch(/不提前透露的考点|今天到期的复习已完成|当前没有可开始的任务/);
+    expect(host.querySelector('a[href*="retestAt=1000"]')?.getAttribute("href")).toBe("/opening/practice?view=studio&discipline=cs408&retestAt=1000");
+  } finally { localStorage.removeItem(key); }
 });
 
 it.each(["all", "retests"] as const)("shows the same account's outstanding handout on %s without claiming completion", async tab => {

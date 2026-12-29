@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import type { PublicCompiledExamItem } from "@aistudy/domain";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -73,6 +74,7 @@ function loadEnvPartnerProfiles(): Record<string, Partial<Omit<PartnerProfile, "
 }
 
 export function isRegisteredPartnerRef(ref: string): boolean {
+  if (ref === "public") return true;
   if (!normalizePartnerRef(ref)) return false;
   if (Object.hasOwn(BUILTIN_PROFILES, ref) || /^club_[a-z0-9_]{1,24}$/i.test(ref)) return true;
   return Object.hasOwn(loadEnvPartnerProfiles(), ref);
@@ -127,7 +129,7 @@ export function resolvePartnerProfile(
   const defaultPack = packOverride ?? "math_finals";
   return {
     ref: null, mode: "public", brandTitle: TRY_GAUNTLET_PACKS[defaultPack].title,
-    subtitle: "不用拿草稿纸 · 连闯 3 道必挂题，点选揪出看似正确却当场扣光的推导错步",
+    subtitle: "找出最先出错的一步，再选原因。不用登录。",
     teacherName: null, wechatId: null, qrImageUrl: null, ctaLabel: null, packId: defaultPack,
   };
 }
@@ -221,6 +223,8 @@ export function recordCohortAttempt(input: {
   const ids = bucket.answered.get(key) ?? new Set<string>();
   ids.add(input.challengeId);
   bucket.answered.set(key, ids);
+  countTryStage("submitted", key);
+  if (TRY_GAUNTLET_PACKS[input.packId].challengeIds.every(id => ids.has(id))) countTryStage("completed", key);
   const q = bucket.questions.get(input.challengeId) ?? { attempts: 0, trappedCount: 0, wrongStepCounts: new Map() };
   q.attempts += 1;
   if (!input.stepCorrect || !input.reasonCorrect) {
@@ -273,6 +277,59 @@ export function getCohortReportSummary(rawRef: string): CohortReportSummary {
   const completedVisitors = [...bucket.answered.values()].filter(ids =>
     packs.some(pack => pack.challengeIds.every(id => ids.has(id)))).length;
   return { ref: safeRef, uniqueVisitors: bucket.visitors.size, completedVisitors, totalAttempts, ctaClicks: bucket.ctaClickVisitors.size, questionStats };
+}
+
+// Internal count only. Leading underscores keep the storage key outside the public ref grammar.
+type Stage = "opened" | "submitted" | "completed" | "imported" | "registeredPage" | "registered" | "activated" | "paywall" | "paid" | "bonus";
+const funnelKey = "__try_funnel_v1";
+const workspaceKey = (id: string) => crypto.createHash("sha256").update("workspace:" + id).digest("hex");
+export function countTryStage(stage: Stage, identity: string) {
+  const bucket = getOrCreateWritableBucket(funnelKey);
+  const account = ["registered", "activated", "paywall", "paid", "bonus"].includes(stage);
+  const key = account ? workspaceKey(identity) : crypto.createHash("sha256").update("visitor:" + identity).digest("hex");
+  const stages = bucket.answered.get(key) ?? new Set<string>();
+  stages.add(stage);
+  if (stage === "submitted" || stage === "imported") stages.add("started");
+  if (stage === "completed" || stage === "imported") stages.add("finishedOrImported");
+  if (stage === "paid" && stages.has("paywall")) stages.add("paidAfterWall");
+  if ((stage === "paid" || stage === "bonus") && stages.has("paywall")) stages.add("unlockedAfterWall");
+  bucket.visitors.add(key);
+  bucket.answered.set(key, stages);
+  const stat = bucket.questions.get(stage) ?? { attempts: 0, trappedCount: 0, wrongStepCounts: new Map<number, number>() };
+  stat.attempts++;
+  bucket.questions.set(stage, stat);
+  flushBucketToDisk(funnelKey, bucket);
+}
+
+// Count a learner once per unsupported family. Don't retain prompts, file names or answers.
+export function recordCoverageGaps(workspaceId: string, items: readonly Pick<PublicCompiledExamItem, "interactionKind" | "oracleFamily" | "freeProof" | "variantStatus">[]) {
+  const bucket = getOrCreateWritableBucket(funnelKey);
+  // The handout service has verified this session. Open registration does not issue a pass.
+  const key = workspaceKey(workspaceId);
+  const stages = bucket.answered.get(key) ?? new Set<string>();
+  if (!stages.has("importer")) {
+    if ([...bucket.answered.values()].filter(row => row.has("importer")).length >= 50) return;
+    stages.add("importer");
+    bucket.visitors.add(key);
+    bucket.answered.set(key, stages);
+  }
+  for (const item of items) {
+    if (item.interactionKind !== "self_check" || item.variantStatus === "conflict") continue;
+    stages.add("selfCheck:" + (item.oracleFamily ?? (item.freeProof ? "proof" : "unclassified")));
+  }
+  flushBucketToDisk(funnelKey, bucket);
+}
+
+export function getTryFunnelSummary() {
+  const bucket = getOrCreateWritableBucket(funnelKey);
+  const distinct: Record<string, number> = {};
+  for (const stages of bucket.answered.values()) {
+    for (const stage of stages) distinct[stage] = (distinct[stage] ?? 0) + 1;
+  }
+  const topGaps = (distinct.importer ?? 0) < 50 ? null : Object.entries(distinct)
+    .filter(([name]) => name.startsWith("selfCheck:") && name !== "selfCheck:unclassified")
+    .sort(([a, x], [b, y]) => y - x || a.localeCompare(b)).slice(0, 5);
+  return { distinct, topGaps, events: Object.fromEntries([...bucket.questions].map(([stage, q]) => [stage, q.attempts])) };
 }
 
 export function resetCohortStoreForTests(): void {

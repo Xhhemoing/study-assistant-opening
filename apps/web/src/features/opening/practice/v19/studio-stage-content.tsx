@@ -40,7 +40,7 @@ export type StudioStageContentProps = {
   subjectMasteryMap: Partial<Record<WorkbenchSubject, "solid" | "practiced">>;
   pendingReviewCards: readonly PersistedReviewCard[];
   dueRetestHooks: readonly PersistedRetestHook[];
-  nextRetestAt: number | undefined;
+  nextRetest: PersistedRetestHook | undefined;
   dailyCap: number;
   reviewedTodayCount: number;
   parkedQuestions: readonly StudioParkedQuestion[];
@@ -111,7 +111,7 @@ export function StudioStageContent({
   subjectMasteryMap,
   pendingReviewCards,
   dueRetestHooks,
-  nextRetestAt,
+  nextRetest,
   dailyCap,
   reviewedTodayCount,
   parkedQuestions,
@@ -233,7 +233,7 @@ export function StudioStageContent({
           subjectMasteryMap={subjectMasteryMap}
           pendingReviewCards={pendingReviewCards}
           dueRetestHooks={dueRetestHooks}
-          nextRetestAt={nextRetestAt}
+          nextRetest={nextRetest}
           dailyCap={dailyCap}
           reviewedTodayCount={reviewedTodayCount}
           parkedQuestions={parkedQuestions}

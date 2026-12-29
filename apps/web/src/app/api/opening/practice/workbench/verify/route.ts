@@ -51,9 +51,12 @@ export async function POST(request: Request): Promise<Response> {
     const receivedAt = Date.now();
     const raw = (await request.json()) as unknown;
     const parsed = verifySchema.parse(raw);
-    const { learnerKey, shouldSetCookie } = resolveWorkbenchLearnerIdentity(request, parsed.learnerKey);
+    const identity = await resolveWorkbenchLearnerIdentity(request, parsed.learnerKey, parsed.sessionToken);
+    if (identity instanceof Response) return identity;
+    const { learnerKey, shouldSetCookie } = identity;
     const result = verifyWorkbenchSubmission({
       ...parsed,
+      photoWorkspaceId: identity.workspaceId,
       serverExposedCheck: problemId => parsed.preservePracticeCap === true || isProblemExposedForLearner(learnerKey, problemId),
     });
     const fact = extractVerifiedLedgerFact(result, {

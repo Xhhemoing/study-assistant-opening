@@ -1,5 +1,8 @@
 "use client";
 
+import { recordTryVisit } from "../../public-try/handoff-client";
+import { requestedRetest } from "../workbench-identity";
+
 import { useEffect, useState } from "react";
 import { z } from "zod";
 import { handoutHeaders, handoutStorageKey } from "./handout-client";
@@ -57,7 +60,7 @@ export function HandoutPractice({ locale = "zh", curriculum, guest, warmup = tru
 }) {
   const [key] = useState(() => handoutStorageKey(ACTIVE_PACK_STORAGE_KEY));
   const [active, setActive] = useState<ReturnType<typeof loadActiveCompiledPack>>(null);
-  useEffect(() => { setActive(loadActiveCompiledPack(key)); }, [key]);
+  useEffect(() => { if (!requestedRetest()) setActive(loadActiveCompiledPack(key)); }, [key]);
   const en = locale === "en";
   const practice = guest ? "/try?" : "/opening/practice?";
   const lang = en ? "&lang=en" : "";
@@ -76,12 +79,17 @@ export function HandoutPractice({ locale = "zh", curriculum, guest, warmup = tru
           onClose={() => { saveActiveCompiledPack(key, null); setActive(null); }} />
       ) : (
         <>
+          <Math1ImportedRetests locale={locale} backLabel={en ? "Back to my questions" : "返回讲义练习"} />
           <AgentGreeting locale={locale} heading={en ? "What would you like to practice?" : "今天想练什么？"}
             subtitle={en ? "Paste a question or add a handout. Check the preview before you start." : "贴一道题，或导入一份讲义。核对题目后就能开练。"} />
+          <p className="mt-2 text-sm leading-6 text-text-2">
+            {en ? "Preview shows which answers can be checked by rules. Compare other steps with your solution."
+              : "预览会标出哪些题能按规则验算，其余题可对照解析自查步骤。"}
+            {guest && (en ? " Sign in before adding a photo for automatic recognition." : "照片自动识别需要先登录，访客可对照照片手动录入。")}
+          </p>
           <HandoutImport guest={guest} locale={locale} curriculum={curriculum} mathHref={math}
             studioHref={practice + "view=studio" + lang}
             onStart={value => { saveActiveCompiledPack(key, value); setActive(value); }} />
-          <Math1ImportedRetests locale={locale} backLabel={en ? "Back to my questions" : "返回讲义练习"} />
         </>
       )}
       <nav aria-label={en ? "Other ways to study" : "其他学习方式"} className="mt-6 grid grid-cols-2 gap-x-5 border-t border-line text-sm">
@@ -185,6 +193,7 @@ function HandoutImport({ guest, locale, curriculum, mathHref, studioHref, onStar
         return;
       }
       setDecision(json.adaptation);
+      if (guest && json.publicPack && json.vaultToken) recordTryVisit("imported");
       setCompiledPack(
         json.publicPack && json.vaultToken ? { pack: json.publicPack, vaultToken: json.vaultToken } : null,
       );
@@ -273,6 +282,9 @@ function HandoutImport({ guest, locale, curriculum, mathHref, studioHref, onStar
             data-testid="math1-adaptation-result"
             className="space-y-3 rounded-card border border-studio-pine-border bg-studio-panel p-4 shadow-studio-card"
           >
+            {decision.coverageManifest && <p className="text-sm leading-6 text-text-2 tabular-nums">
+              {isEn ? "Step checks" : "可分步核对"} {decision.coverageManifest.stepVerifiableCount} · {isEn ? "Final answer only" : "只核对结果"} {decision.coverageManifest.finalOnlyCount} · {isEn ? "Self-check" : "对照自查"} {decision.coverageManifest.refusedCount}
+            </p>}
             {compiledPack && (
               <button
                 type="button"
@@ -312,12 +324,7 @@ function HandoutImport({ guest, locale, curriculum, mathHref, studioHref, onStar
                   data-testid="math1-coverage-manifest"
                   className="space-y-1.5 rounded-sm border border-line bg-studio-paper px-3 py-2.5 text-xs"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-semibold text-text">自动核对范围</span>
-                    <span className="font-mono text-[11px] tabular-nums text-text-3">
-                      逐步 {decision.coverageManifest.stepVerifiableCount} · 终值 {decision.coverageManifest.finalOnlyCount} · 拒答 {decision.coverageManifest.refusedCount}
-                    </span>
-                  </div>
+                  <span className="font-semibold text-text">自动核对范围</span>
                   <p className="text-[11px] leading-relaxed text-text-2">
                     {decision.coverageManifest.honestSummaryZh}
                   </p>

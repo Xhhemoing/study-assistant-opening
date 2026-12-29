@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Sql } from "postgres";
 import { BlindTranscriptionLeakageError } from "@aistudy/ai";
-import { callWorkbenchBlindPhotoGateway } from "../../../../../worker/src/runtime/model-gateway";
+import { callWorkbenchBlindPhotoGateway, parseBlindPhotoJsonPayload } from "../../../../../worker/src/runtime/model-gateway";
 import { createWorkbenchProblem, extractVerifiedLedgerFact, verifyWorkbenchSubmission } from "./lf1-verifier-service";
 import {
   ExamConfidenceContrastCard,
@@ -11,6 +11,7 @@ import {
 } from "./exam-confidence-contrast";
 import { SprintPassClimaxModal } from "./sprint-pass-climax-modal";
 import { clearBlindPhotoCacheForTests, transcribeWorkbenchBlindPhoto } from "./workbench-blind-photo-service";
+import { workbenchAccountKey } from "./workbench-ledger-service";
 
 const PNG_A = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 const PNG_B = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
@@ -140,6 +141,34 @@ describe("workbench blind photo & confidence contrast funnel", () => {
     expect(gateway).toHaveBeenCalledTimes(4); // 1 failed + 3 distinct photos (cache hit skipped VLM)
   });
 
+  it("keeps the original line data only for aligned, non-overlapping image crops", () => {
+    const parse = (stepBoxes: number[][]) => parseBlindPhotoJsonPayload(JSON.stringify({ steps: ["x-3", "x+2"], stepBoxes }));
+    expect(parse([[0, 10, 200, 30], [12, 40, 90, 70]])?.stepBoxes?.[1]).toEqual({ x0: 12, x1: 90, y0: 40, y1: 70 });
+    expect(parse([[0, 10, 200, 50], [12, 40, 90, 70]])?.stepBoxes).toBeUndefined();
+    expect(parse([[0, 10, 200, 30]])?.stepBoxes).toBeUndefined();
+  });
+  it("requires a signed first reading for this workspace, no changes, no exposure and a valid derivation", async () => {
+    const env = createWorkbenchProblem({ subject: "math_lf1", problemId: "lf1_3_2", ledgerOwner: workbenchAccountKey(fakeScope) });
+    const status = { activeSku: "trial_3" as const, expiresAt: null, maxCalls: 3, handwrittenTrialUsed: 1, handwrittenTrialLimit: 3,
+      shareBonusClaimed: false, hasUnlimitedPass: false, checkoutUrl: null, contactWechat: null };
+    const result = await transcribeWorkbenchBlindPhoto(new Request("http://localhost"), { sessionToken: env.sessionToken, imageDataUrl: PNG_A }, {
+      resolveContext: async () => ({ userId: fakeScope.ownerUserId, sql: {} as Sql, scope: fakeScope }),
+      consumeQuota: async () => ({ allowed: true, newlyReserved: true, status }), inspectPass: async () => status,
+      callGateway: async () => ({ source: "vision_gateway", steps: ["x+2"], finalAnswer: "5", uncertainties: [], firewallBlocked: false, blockedReason: null }),
+    });
+    if (!result.body.ok || !result.body.firstRead) throw new Error("Missing photo attestation");
+    const { image, token } = result.body.firstRead;
+    const check = (steps: string[], workspace = fakeScope.workspaceId, exposed = false) => {
+      const { finding } = verifyWorkbenchSubmission({ sessionToken: token, customPhotoHash: image, photoWorkspaceId: workspace,
+        draftMode: "paper", steps, limitValue: "5", serverExposedCheck: () => exposed });
+      return finding.kind === "valid" ? finding.mark : finding.kind;
+    };
+    expect(check(["x+2"])).toBe("●");
+    expect(check(["2+x"])).toBe("○");
+    expect(check(["x+2"], "other")).toBe("○");
+    expect(check(["x+2"], fakeScope.workspaceId, true)).toBe("○");
+    expect(check(["x-2"])).toBe("first-error");
+  });
   it("caps photo-assisted valid submissions at ○ for 48h retest and renders contrast card + climax modal", () => {
     const env = createWorkbenchProblem({ subject: "math_lf1", problemId: "lf1_3_2" });
     const photoValid = verifyWorkbenchSubmission({

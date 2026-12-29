@@ -46,6 +46,25 @@ beforeEach(() => {
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
 describe("auth form submission", () => {
+  it("preserves the password check while skipping the name on an open-registration challenge return", async () => {
+    const form = AuthForm({ mode: "register", tryContext: { challenge: "limit", step: 1 } });
+    const html = renderToStaticMarkup(form);
+    expect(html).not.toContain('name="displayName"');
+    expect(html).toContain('name="confirmPassword"');
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 201 }));
+    await form.props.onSubmit(submitEvent({ ...validInput, displayName: "" }).event);
+    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[0]![1]!.body)).displayName).toBe("learner");
+  });
+  it("registers via pass with one password and the email prefix, then resumes the selected question", async () => {
+    const form = AuthForm({ mode: "register", tryContext: { challenge: "limit", step: 1 } });
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 201 }));
+    await form.props.onSubmit(submitEvent({ email: "student@example.com", password: "password123", activationCode: "ASP1.demo", adultConfirmed: "on" }).event);
+    expect(JSON.parse(String(vi.mocked(fetch).mock.calls[0]![1]!.body))).toEqual({
+      displayName: "student", email: "student@example.com", password: "password123", activationCode: "ASP1.demo", adultConfirmed: true,
+    });
+    expect(replace).toHaveBeenCalledWith("/try?from=try&challenge=limit&step=1&continued=register");
+  });
+
   it("never posts registration while registration is closed", async () => {
     const form = AuthForm({ mode: "register", registrationClosed: true });
     await form.props.onSubmit(submitEvent().event);

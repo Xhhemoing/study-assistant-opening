@@ -3,6 +3,7 @@
 import type { FreeExploreModule } from "./free-explore-curriculum";
 import type { StudioAgentActionItem, StudioInlineVerifyCard } from "./studio-agent-service";
 import type { FocusedCourseId } from "./studio-course-scope";
+import { handoutStorageKey } from "./math1/handout-client";
 
 export const STUDIO_LOCAL_STORAGE_KEY = "aistudy.studio.workspace.v2";
 const MAX_STUDIO_STORAGE_CHARS = 480_000;
@@ -287,7 +288,7 @@ export function createInitialStudioState(): StudioWorkspaceState {
 export function loadStudioWorkspaceState(): StudioWorkspaceState {
   if (typeof window === "undefined") return createInitialStudioState();
   try {
-    const raw = window.localStorage.getItem(STUDIO_LOCAL_STORAGE_KEY);
+    const raw = window.localStorage.getItem(handoutStorageKey(STUDIO_LOCAL_STORAGE_KEY));
     if (!raw || raw.length > MAX_STUDIO_STORAGE_CHARS) return createInitialStudioState();
     const parsed = JSON.parse(raw) as Omit<Partial<StudioWorkspaceState>, "v"> & { v?: number };
     if (!parsed || (parsed.v !== 2 && parsed.v !== 3)) return createInitialStudioState();
@@ -398,7 +399,7 @@ export function saveStudioWorkspaceState(state: StudioWorkspaceState): void {
       threads: state.threads.slice(0, 20),
     });
     if (payload.length <= MAX_STUDIO_STORAGE_CHARS) {
-      window.localStorage.setItem(STUDIO_LOCAL_STORAGE_KEY, payload);
+      window.localStorage.setItem(handoutStorageKey(STUDIO_LOCAL_STORAGE_KEY), payload);
     }
   } catch {
     // Ignore quota errors gracefully

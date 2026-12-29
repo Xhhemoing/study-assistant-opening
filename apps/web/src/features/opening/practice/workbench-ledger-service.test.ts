@@ -12,6 +12,15 @@ import {
   resetDefaultLedgerForTests,
 } from "./workbench-ledger-service";
 import { createWorkbenchProblem } from "./lf1-verifier-service";
+import { retestEvent } from "./workbench-identity";
+
+it("exports one timed reminder without copying the current login or exercise into the event", () => {
+  const dueAt = Date.parse("2026-12-31T23:59:59.655Z");
+  const event = retestEvent("https://study.example", dueAt, "/opening/review?tab=retests").replace(/\r\n /g, "");
+  expect(event).toContain("DTSTART:20270101T000000Z\r\nDTEND:20270101T001000Z");
+  expect(event).toContain(`URL:https://study.example/opening/review?tab=retests&retestAt=${dueAt}`);
+  expect(event).not.toMatch(/token|session|sync=|problem=|receipt/i);
+});
 import * as ledgerRoute from "../../../app/api/opening/practice/workbench/ledger/route";
 import { POST as verifyPost } from "../../../app/api/opening/practice/workbench/verify/route";
 import { computeChapterTallies, createInitialLoopState, mergeRemoteMasteryIntoLoopState } from "./workbench-local-store";
@@ -115,6 +124,8 @@ describe("workbench-ledger-service (SQLite durable cross-device attempt ledger)"
     const fact = { learnerKey, subject: "cs408_pages", problemId: "cs408_pages_1", nowMs: 1,
       assisted: false, verifiedByRules: true, firstWrongStep: 1, mark: null } as const;
     store.recordAttempt({ ...fact, idempotencyKey: "wrong" });
+    store.recordAttempt({ ...fact, problemId: "cs408_pages_2", idempotencyKey: "other", firstWrongStep: null, mark: "●", nowMs: 2000 });
+    expect(store.getSnapshot(learnerKey, 2001).masteryByProblem["page_bits:cs408_pages_1"]?.retestDueAt).toBe(1 + 48 * 3600_000);
     store.recordAttempt({ ...fact, problemId: "unknown", idempotencyKey: "unknown", mark: "○" });
     const blind = () => store.getSnapshot(learnerKey).dueRetests.filter(r => r.problemId.includes(":"));
     expect(blind()).toEqual([expect.objectContaining({ problemId: "page_bits:cs408_pages_1", firstWrongStep: 1 })]);

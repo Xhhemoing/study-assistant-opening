@@ -10,6 +10,7 @@ import {
 } from "../../../../../../features/opening/practice/workbench-ledger-service";
 
 const headers = { "Cache-Control": "no-store" };
+const missingProblem = () => Response.json({ error: "这道题已失效，请重新选择练习。" }, { status: 404, headers });
 
 const requestSchema = z
   .object({
@@ -41,25 +42,33 @@ export async function GET(request: Request): Promise<Response> {
   const problemId = url.searchParams.get("problemId") ?? undefined;
   const verifiedByRules = url.searchParams.get("verified") !== "0";
   const librarySpoilerRevealed = url.searchParams.get("spoiler") === "1";
+  const identity = await resolveWorkbenchLearnerIdentity(request);
+  if (identity instanceof Response) return identity;
   const envelope = createWorkbenchProblem({
+    ledgerOwner: identity.workspaceId ? identity.learnerKey : undefined,
     subject,
     problemId,
     verifiedByRules,
-    librarySpoilerRevealed,
+    librarySpoilerRevealed: librarySpoilerRevealed || isProblemExposedForLearner(identity.learnerKey, problemId),
   });
-  return Response.json(envelope, { status: 200, headers });
+  if (problemId && problemId !== envelope.problemId) return missingProblem();
+  return Response.json(envelope, { status: 200, headers: buildWorkbenchLearnerHeaders(identity.learnerKey, identity.shouldSetCookie) });
 }
 
 export async function POST(request: Request): Promise<Response> {
   try {
     const raw = (await request.json()) as unknown;
     const parsed = requestSchema.parse(raw);
-    const { learnerKey, shouldSetCookie } = resolveWorkbenchLearnerIdentity(request, parsed.learnerKey);
+    const identity = await resolveWorkbenchLearnerIdentity(request, parsed.learnerKey);
+    if (identity instanceof Response) return identity;
+    const { learnerKey, shouldSetCookie } = identity;
     const exposedPreviously = isProblemExposedForLearner(learnerKey, parsed.problemId);
     const envelope = createWorkbenchProblem({
       ...parsed,
+      ledgerOwner: identity.workspaceId ? learnerKey : undefined,
       preservePracticeCap: Boolean(parsed.preservePracticeCap || exposedPreviously),
     });
+    if (parsed.problemId && !parsed.capturedText && envelope.problemId !== parsed.problemId) return missingProblem();
     if (parsed.activateClosedBook) {
       activateLearnerClosedBook(learnerKey, envelope.sessionToken, envelope.problemId);
     }

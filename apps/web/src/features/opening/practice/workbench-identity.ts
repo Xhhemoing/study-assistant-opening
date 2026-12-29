@@ -1,7 +1,43 @@
 import type { VariantFamily } from "@aistudy/domain";
+import { getVerifiedSessionIdentity } from "../../auth/session-identity";
+
+export function workbenchHeaders(initial?: HeadersInit) {
+  const headers = new Headers(initial);
+  const owner = getVerifiedSessionIdentity();
+  headers.set("x-opening-session-namespace", owner ? `${owner.id}:${owner.workspaceId}` : "guest");
+  return headers;
+}
 
 // Same learner and question, even when help was opened in a different tab.
 export const ASSIST_LOCK_TTL_MS = 24 * 3600_000;
+
+// Only an appointment time travels outside the app. The receiver still checks the current queue.
+export function retestEvent(origin: string, dueAt: number, path: string, en = false) {
+  const stamp = (ms: number) => new Date(ms).toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+  const start = Math.ceil(dueAt / 1000) * 1000;
+  const url = new URL(path, origin);
+  url.searchParams.set("retestAt", String(dueAt));
+  const label = en ? "Xueye independent retest" : "学页 · 闭卷复测";
+  return ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Xueye//Study//EN", "BEGIN:VEVENT",
+    `UID:retest-${dueAt}-${url.pathname.split("/").pop()}@${url.hostname}`, "DTSTAMP:" + stamp(Date.now()),
+    "DTSTART:" + stamp(start), "DTEND:" + stamp(start + 10 * 60_000), "SUMMARY:" + label,
+    "URL:" + url.href, "DESCRIPTION:" + url.href, "BEGIN:VALARM", "ACTION:DISPLAY", "TRIGGER:PT0S",
+    "DESCRIPTION:" + label, "END:VALARM", "END:VEVENT", "END:VCALENDAR", ""]
+    .map(line => line.replace(/([\x20-\x7e]{72})(?=.)/g, "$1\r\n ")).join("\r\n");
+}
+
+export function saveRetestEvent(dueAt: number, path: string, en = false) {
+  const calendar = retestEvent(window.location.origin, dueAt, path, en);
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([calendar], { type: "text/calendar;charset=utf-8" }));
+  link.download = "xueye-retest.ics";
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+export function requestedRetest() {
+  return typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("retestAt");
+}
 
 export function normalizeLearnerKey(raw?: string | null): string | null {
   if (!raw || typeof raw !== "string") return null;

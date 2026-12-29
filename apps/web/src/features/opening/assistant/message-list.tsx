@@ -52,6 +52,8 @@ export const CLARIFY_FOLLOW_UP = "追问：要讲哪份材料的哪一页？请�
 
 type Props = {
   messages: ChatMessageView[];
+  coveredReply?: string | null;
+  onUncover?: () => void;
   agent?: boolean;
   showExplanationControls?: boolean;
   objectHref?: (href: string) => string;
@@ -306,7 +308,7 @@ function MessageCitationList({
   );
 }
 
-export const MessageList = memo(function MessageList({ messages, agent = false, showExplanationControls = true, objectHref = href => href, compact = false, historyTruncated, currentVersions = {}, sourceNames = {}, onPrompt, onAgentOpenReference, onAgentOpenImport, onAgentSwitchSuper, onReplyMode, onQuickReply, onSaveSnippet, directSaveApi, onCreateCard, disabled = false, studyMode = false, queryAvailable = false, onStarter, retryTurnId = null, onRetry, pendingLabel, artifactsEnabled: artifactsEnabledProp, proseEnabled: proseEnabledProp, activeLectureMessageId = null, activeLectureStep = 0, lecturePlaying = false, onStartLecture: _onStartLecture, onLectureStepChange, onLecturePlayingChange, onExitLecture, onLectureInterrupt, onDrillTerm: _onDrillTerm, activeDrillTerm: _activeDrillTerm = null, activeDrillMessageId: _activeDrillMessageId = null, onOpenMindMap, scrollToMessageId = null, onScrolledToMessage }: Props) {
+export const MessageList = memo(function MessageList({ messages, coveredReply, onUncover, agent = false, showExplanationControls = true, objectHref = href => href, compact = false, historyTruncated, currentVersions = {}, sourceNames = {}, onPrompt, onAgentOpenReference, onAgentOpenImport, onAgentSwitchSuper, onReplyMode, onQuickReply, onSaveSnippet, directSaveApi, onCreateCard, disabled = false, studyMode = false, queryAvailable = false, onStarter, retryTurnId = null, onRetry, pendingLabel, artifactsEnabled: artifactsEnabledProp, proseEnabled: proseEnabledProp, activeLectureMessageId = null, activeLectureStep = 0, lecturePlaying = false, onStartLecture: _onStartLecture, onLectureStepChange, onLecturePlayingChange, onExitLecture, onLectureInterrupt, onDrillTerm: _onDrillTerm, activeDrillTerm: _activeDrillTerm = null, activeDrillMessageId: _activeDrillMessageId = null, onOpenMindMap, scrollToMessageId = null, onScrolledToMessage }: Props) {
   const { chatArtifacts, chatProse } = useOpeningCapabilities();
   const { locale } = useOpeningLocale();
   const diagnostics = useDiagnosticsEnabled();
@@ -479,6 +481,12 @@ export const MessageList = memo(function MessageList({ messages, agent = false, 
       <p className="mt-2 text-sm leading-6 text-text-2">{studyMode ? "围绕当前这一步提问，帮助会关联本次学习。" : "自由交流，或选一份材料一起读。"}</p>
       {onStarter || onPrompt ? <div className="mt-4 divide-y divide-line overflow-hidden rounded-card border border-line bg-surface shadow-card">{assistantStarters(studyMode, queryAvailable).map(starter => <button key={starter.label} type="button" disabled={disabled} onClick={() => onStarter ? onStarter(starter) : onPrompt?.(starter.text)} className="group flex min-h-11 w-full items-center justify-between gap-3 bg-surface px-4 text-left text-sm text-text transition-colors duration-150 ease-out-strong hover:bg-surface-2 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent motion-reduce:transition-none"><span>{starter.label}</span><ArrowUpRight size={14} aria-hidden="true" className="text-text-3 transition-transform duration-150 ease-out-strong group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-text" /></button>)}</div> : null}
     </div> : <ul className="mx-auto flex w-full max-w-[70ch] flex-col gap-6">{messages.map((message, index) => {
+      if (message.role === "assistant" && message.id === coveredReply) {
+        return <li key={message.id} className="flex flex-wrap items-center justify-between gap-2 border-y border-line text-sm text-text-2">
+          <span>讲解已遮住，可以在下方写自己的下一步。</span>
+          <button type="button" className="min-h-11 text-studio-pine underline" onClick={onUncover}>展开原讲解</button>
+        </li>;
+      }
       const stopped = message.status === "failed" && message.text === TUTOR_CANCELLED_MESSAGE;
       const saveAvailability = (onSaveSnippet || directSaveApi || onCreateCard) ? snippetSaveAvailability(message) : "hidden";
       const lastAssistant = message.role === "assistant" && index === messages.length - 1 && (!message.status || message.status === "complete");

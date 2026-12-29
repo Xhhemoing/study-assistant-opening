@@ -125,7 +125,12 @@ it("redirects logged-in learners away from the guest /try?studio=1 5-tab clone i
   await expect(PublicTryPage({ searchParams: Promise.resolve({ view: "warmup" }) }))
     .rejects.toThrow("REDIRECT:/opening/practice?view=warmup");
   authMocks.authenticated = false;
-  for (const params of [{}, { studio: "1", import: "1" }]) {
+  for (const params of [{}, { lang: "en" }]) {
+    const guest = await PublicTryPage({ searchParams: Promise.resolve(params) });
+    expect(guest.props).toMatchObject({ gauntletViewMode: "gauntlet", initialStageMode: "study", useHeavyStudio: false });
+    expect(renderToStaticMarkup(guest)).toContain('name="gauntlet-step"');
+  }
+  for (const params of [{ import: "1" }, { studio: "1", import: "1" }, { studio: "1" }]) {
     const guest = await PublicTryPage({ searchParams: Promise.resolve(params) });
     expect(guest.props).toMatchObject({ initialStageMode: "import", useHeavyStudio: false });
   }

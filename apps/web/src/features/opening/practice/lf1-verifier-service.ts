@@ -3,6 +3,7 @@ import "server-only";
 import { createHash, randomBytes } from "node:crypto";
 import {
   signWorkbenchState as signState,
+  transcriptFingerprint,
   verifyWorkbenchState as verifyState,
   type CustomRadicalLimitSpec,
   type CustomRationalLimitSpec,
@@ -1501,6 +1502,7 @@ function buildCustomMathEnvelope(
 }
 
 export function createWorkbenchProblem(options: {
+  ledgerOwner?: string;
   subject?: WorkbenchSubject;
   problemId?: string;
   capturedText?: string;
@@ -1586,6 +1588,7 @@ export function createWorkbenchProblem(options: {
   const state: SignedWorkbenchState = {
     v: 1,
     sessionId: randomBytes(8).toString("hex"),
+    ledgerOwner: options.ledgerOwner,
     problemId,
     subject,
     verifiedByRules,
@@ -1663,6 +1666,7 @@ export function verifyWorkbenchSubmission(input: {
   cs408Claims?: readonly Cs408PageOutcome[];
   cs408TcpClaims?: readonly Cs408TcpClaim[];
   serverExposedCheck?: (problemId: string) => boolean;
+  photoWorkspaceId?: string;
 }): VerifyWorkbenchResponse {
   const t0 = performance.now();
   const state = verifyState(input.sessionToken);
@@ -1968,8 +1972,11 @@ export function verifyWorkbenchSubmission(input: {
     recordFailedAttempt(state, metaProblem.problemId, substantiveChange);
   } else if (chainRes.status === "valid" && limRes?.status === "valid") {
     const usedLHopital = chainRes.edges.some(e => e.lhopital?.kind === "valid-lhopital");
-    // Built-in sample demo and photo-assisted blind diagnoses permanently record assistance so the same session can never mint ● before the 48h blind variant!
-    const isPhotoOrSampleAssist = isBuiltInSampleDraft || Boolean(input.customPhotoHash);
+    const firstRead = input.draftMode === "paper" && input.customPhotoHash && input.photoWorkspaceId &&
+      state.attemptRevision === 1 && state.unlockedHint === 0 && canStillEarnSolid(state) &&
+      algebraicSteps.length > 0 && state.blindTranscript === transcriptFingerprint(
+        input.photoWorkspaceId, input.customPhotoHash, input.steps ?? [], input.limitValue ?? "");
+    const isPhotoOrSampleAssist = isBuiltInSampleDraft || (Boolean(input.customPhotoHash || state.blindTranscript) && !firstRead);
     if (isPhotoOrSampleAssist) {
       state.helpReleases.push({
         id: `${isBuiltInSampleDraft ? "sample-demo-reveal" : "photo-blind-assist"}-${state.attemptRevision}`,

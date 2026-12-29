@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 import { POST } from "../../../app/api/opening/public-try/cohort/route";
 import { resolveGauntletPack } from "./challenges";
 import { PartnerGauntletSheet } from "./partner-gauntlet-sheet";
-import { getCohortReportSummary, resetCohortStoreForTests, resolvePartnerProfile } from "./partner-cohort";
+import { countTryStage, getCohortReportSummary, getTryFunnelSummary, recordCoverageGaps, resetCohortStoreForTests, resolvePartnerProfile } from "./partner-cohort";
 
 vi.mock("../share/poster", () => ({ buildWechatPosterPngDataUrl: () => "" }));
 
@@ -68,6 +68,40 @@ async function attempt(key: string, challengeId: string, packId = "math_finals")
   const payload = { kind: "attempt", ref: "club_math", clientKey: key, challengeId, packId, step: 0, reason: 0 };
   return (await POST(new Request("https://example.test/api/opening/public-try/cohort", { method: "POST", body: JSON.stringify(payload) }))).status;
 }
+
+it("deduplicates visitors, authenticated redemptions and paywall views independently", async () => {
+  resetCohortStoreForTests();
+  const send = (stage: string) => POST(new Request("https://example.test/api/opening/public-try/cohort",
+    { method: "POST", body: JSON.stringify({ kind: "visit", stage, clientKey: "visitor0001" }) }));
+  await send("opened"); await send("opened"); await send("imported");
+  expect((await send("paid")).status).toBe(400);
+  for (const q of resolveGauntletPack("math_finals").items) await attempt("visitor0001", q.id);
+  countTryStage("paywall", "one"); countTryStage("paywall", "one");
+  countTryStage("paid", "two");
+  expect(getTryFunnelSummary().distinct.paidAfterWall).toBeUndefined();
+  countTryStage("paid", "one");
+  expect(getTryFunnelSummary()).toMatchObject({ distinct: { opened: 1, started: 1, completed: 1, finishedOrImported: 1,
+    paid: 2, paidAfterWall: 1, paywall: 1 }, events: { opened: 2, paywall: 2 } });
+});
+
+it("counts existing signed-in importers without inventing a pass redemption", () => {
+  resetCohortStoreForTests();
+  recordCoverageGaps("existing-user", [{ interactionKind: "self_check", oracleFamily: "pv" }]);
+  expect(getTryFunnelSummary().distinct).toEqual({ importer: 1, "selfCheck:pv": 1 });
+});
+
+it("keeps the first 50 activated importing workspaces and never derives a topic from the raw question", () => {
+  resetCohortStoreForTests();
+  const item = { interactionKind: "self_check", oracleFamily: "pv", prompt: "never-store-this-text" } as const;
+  for (let i = 0; i < 51; i++) {
+    countTryStage("activated", "w" + i);
+    if (i === 49) expect(getTryFunnelSummary().topGaps).toBeNull();
+    recordCoverageGaps("w" + i, [item, item]);
+  }
+  const summary = getTryFunnelSummary();
+  expect(summary.topGaps).toEqual([["selfCheck:pv", 50]]);
+  expect(JSON.stringify(summary)).not.toContain(item.prompt);
+});
 
 it("same totals, different anonymous completions", async () => {
   for (const [plays, expected] of [[[[3, 3], [1], [1]], 1], [[[3], [3], [1, 1]], 2]] as const) {

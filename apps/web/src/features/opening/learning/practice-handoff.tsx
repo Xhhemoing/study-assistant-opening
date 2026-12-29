@@ -7,6 +7,7 @@ import { conversationObjectHref } from "../assistant/conversation-links";
 import { createCourseRouteClient, CourseRouteRequestError, type CourseRouteClient } from "../courses/course-route-client";
 import { createLearningGoalClient, type LearningGoalClient } from "../courses/learning-goal-client";
 import { ui } from "../design/ui";
+import { TransitionLink } from "../v3/motion/view-transition";
 
 export type MaterialPracticeAnchor = { courseId:string; sourceId:string; sourceVersion:number; page?:number; chunkId?:string };
 type Target = {kind:"start";input:CourseRouteStart}|{kind:"waiting";message:string};
@@ -75,8 +76,8 @@ export function MaterialPracticeHandoff({anchor,originalConversationId,disabled,
     }finally{busy.current=false;}
   }
   return <div className="space-y-1" key={key}>
-    {!state.href?<button type="button" className={ui.secondary} disabled={disabled||state.busy} onClick={()=>void open()}>{state.busy?"正在核对…":pending.current?"重新确认这次练习":"练一道相关题"}</button>
-      :<a className={ui.secondary} href={state.href}>打开学习活动</a>}
+    {!state.href?<button type="button" className={ui.secondary} disabled={disabled||state.busy} onClick={()=>void open()}>{state.busy?"正在核对…":pending.current?"重新确认这次练习":"回课程闭卷练一道相关题"}</button>
+      :<TransitionLink className={ui.secondary} href={state.href}>打开学习活动</TransitionLink>}
     {state.message?<p role="status" className="text-xs leading-5 text-text-2">{state.message}</p>:null}
   </div>;
 }
@@ -111,7 +112,7 @@ export function BoundAttemptPracticeHandoff({attempt,activityId,originalConversa
    finally{busy.current=false;}
  }
  return <div className="space-y-1">
-   {state.href?<a className={ui.secondary} href={state.href}>返回相关练习</a>:<button className={ui.secondary} type="button" disabled={disabled||state.busy} onClick={()=>void check()}>{state.busy?"正在核对…":"试一道独立变式"}</button>}
+   {state.href?<TransitionLink className={ui.secondary} href={state.href}>返回相关练习</TransitionLink>:<button className={ui.secondary} type="button" disabled={disabled||state.busy} onClick={()=>void check()}>{state.busy?"正在核对…":"试一道独立变式"}</button>}
    {state.message?<p role="status" className="text-xs leading-5 text-text-2">{state.message}</p>:null}
  </div>;
 }
