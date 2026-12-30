@@ -13,7 +13,7 @@ import { libraryNotePath } from "../editor/library-paths";
 import { userFacingMessage } from "../../../lib/user-facing-error";
 import { openingIntlLocale, useOpeningLocale } from "../opening-copy";
 
-type Props = { draft: SnippetDraft; api: Pick<OpeningApi, "createSnippet">; onClose: () => void };
+type Props = { conversationId?: string | null; draft: SnippetDraft; api: Pick<OpeningApi, "createSnippet">; onClose: () => void };
 type UndoPrompt =
   | { kind: "available"; documentId: string; deadline: number }
   | { kind: "pending" }
@@ -31,7 +31,7 @@ export function SaveSnippetDialog(props: Props) {
   </dialog>;
 }
 
-function SaveSnippetDialogBody({ draft, api, onClose, dialog, identity, descriptionId }: Props & {
+function SaveSnippetDialogBody({ draft, conversationId, api, onClose, dialog, identity, descriptionId }: Props & {
   dialog: RefObject<HTMLDialogElement | null>; identity: string; descriptionId: string;
 }) {
   const { locale, copy } = useOpeningLocale();
@@ -182,7 +182,7 @@ function SaveSnippetDialogBody({ draft, api, onClose, dialog, identity, descript
   if (dismissed) return null;
 
   return !undoPrompt ? <form className="max-h-[90dvh] overflow-y-auto rounded-xl border border-line bg-surface shadow-xl"
-    onSubmit={(event) => { event.preventDefault(); void confirm(); }}>
+    onSubmit={(event) => { event.preventDefault(); if (!existing) void confirm(); }}>
       <header className="flex items-center justify-between gap-3 border-b border-line px-5 py-3">
         <h2 className="text-sm font-semibold">{t.dialogTitle}</h2>
         <button type="button" className={ui.icon} aria-label={t.closeDialogAria} disabled={busy} onClick={onClose}><X size={16} aria-hidden /></button>
@@ -208,9 +208,9 @@ function SaveSnippetDialogBody({ draft, api, onClose, dialog, identity, descript
             <textarea id={textId} className={`${textareaClass} min-h-48`} value={text} maxLength={20_000} disabled={busy || locked} onChange={(event) => setText(event.target.value)} required />
             <p className="text-xs text-text-3">{t.charCountHint(text.length.toLocaleString(openingIntlLocale(locale)))}</p>
           </div>
-          {!locked && !busy && text.trim() && <div><button type="button" aria-expanded={existing} className={secondaryButtonClass} onClick={() => setExisting(!existing)}>
-            {locale === "en" ? "Insert into existing note" : "插入已有笔记"}</button>
-            {existing && <NoteDestination text={text} en={locale === "en"} />}</div>}
+          {!locked && !busy && <div><button type="button" aria-expanded={existing} className={secondaryButtonClass} onClick={() => setExisting(!existing)}>
+            {existing ? (locale === "en" ? "Back to new note" : "返回新建笔记") : (locale === "en" ? "Insert into existing note" : "插入已有笔记")}</button>
+            {existing && text.trim() && <NoteDestination conversationId={draft.input.savedTurnId ? conversationId : null} text={text} en={locale === "en"} />}</div>}
           {!valid ? <p className="text-xs leading-5 text-warn">{t.validationHint}</p> : null}
         </>}
         {result?.kind === "failed" ? <p role="alert" className="text-xs leading-6 text-danger">{t.saveFailedPrefix}{result.message}</p> : null}
@@ -225,7 +225,7 @@ function SaveSnippetDialogBody({ draft, api, onClose, dialog, identity, descript
       </div>
       <footer className="flex flex-wrap justify-end gap-2 border-t border-line px-5 py-3">
         <button type="button" className={secondaryButtonClass} disabled={busy} onClick={onClose}>{locked ? t.close : t.cancel}</button>
-        {!locked ? <button type="submit" className={buttonClass} disabled={busy || recovery.blocked || Boolean(storageError) || !valid}>{busy ? <LoaderCircle size={14} className="animate-spin motion-reduce:animate-none" aria-hidden /> : null}{busy ? t.saving : t.confirmSaveNote}</button> : null}
+        {!locked && !existing ? <button type="submit" className={buttonClass} disabled={busy || recovery.blocked || Boolean(storageError) || !valid}>{busy ? <LoaderCircle size={14} className="animate-spin motion-reduce:animate-none" aria-hidden /> : null}{busy ? t.saving : t.confirmSaveNote}</button> : null}
       </footer>
   </form> : <div ref={prompt}
     className="fixed inset-x-4 bottom-4 z-50 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-line bg-surface p-3 text-sm text-text shadow-card sm:left-auto sm:right-6 sm:max-w-sm">

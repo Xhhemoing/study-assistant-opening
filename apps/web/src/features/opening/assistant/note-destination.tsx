@@ -1,5 +1,6 @@
 "use client";
 import { useState } from "react";
+import { conversationObjectHref } from "./conversation-links";
 import { safeRandomUUID } from "../../../lib/client-crypto";
 import { getVerifiedSessionNamespace } from "../../auth/session-identity";
 import { hasStringFields, useJsonList } from "../design/use-json-list";
@@ -10,7 +11,7 @@ import { TransitionLink } from "../v3/motion/view-transition";
 type Note = { id: string; title: string; lifecycle: string };
 const isNote = (value: unknown): value is Note => hasStringFields(value, ["id", "title", "lifecycle"]);
 
-export function NoteDestination({ text, en }: { text: string; en: boolean }) {
+export function NoteDestination({ text, en, conversationId }: { text: string; en: boolean; conversationId?: string | null }) {
   const [namespace] = useState(getVerifiedSessionNamespace);
   const [id] = useState(() => safeRandomUUID());
   const [failed, setFailed] = useState(false);
@@ -24,12 +25,12 @@ export function NoteDestination({ text, en }: { text: string; en: boolean }) {
     {error ? <button type="button" onClick={reload}>{en ? "Retry" : "重试读取"}</button> : loading ? <p role="status">…</p> :
       !visible.length ? <p>{en ? "No matching notes" : "没有匹配的笔记"}</p> :
       <ul className="max-h-44 overflow-auto">{visible.map(note => <li key={note.id}>
-        <TransitionLink className="flex min-h-11 items-center break-all text-studio-pine" href={libraryNotePath("/opening/library", note.id) + "?insertSnippet=" + id}
+        <TransitionLink className="flex min-h-11 items-center break-all text-studio-pine" href={conversationObjectHref(libraryNotePath("/opening/library", note.id) + "?insertSnippet=" + id, conversationId)}
           onClick={event => {
             if (!namespace || namespace !== getVerifiedSessionNamespace() || event.metaKey || event.ctrlKey || event.shiftKey) {
               event.preventDefault(); setFailed(true); return;
             }
-            try { sessionStorage.setItem(createInsertSnippetStorageKey(id), JSON.stringify({ namespace, documentId: note.id, text })); }
+            try { sessionStorage.setItem(createInsertSnippetStorageKey(id), JSON.stringify({ namespace, documentId: note.id, text, conversationId: conversationId ?? undefined })); }
             catch { event.preventDefault(); setFailed(true); }
           }}>{note.title}</TransitionLink>
       </li>)}</ul>}
