@@ -34,7 +34,10 @@ export function HandoutQuestion({ disabled, onHelp, ...question }: Question & { 
   function ask(full: boolean) {
     if (!namespace || namespace !== getVerifiedSessionNamespace()) return;
     onHelp();
-    setSession({ mode: full ? "explain" : "hint", text: handoutQuestion(question, full), scope });
+    const field = panel.current?.closest("article")?.querySelector<HTMLTextAreaElement>("[data-handout-reasoning]");
+    const selected = field && field.value === question.reasoning ? field.value.slice(field.selectionStart, field.selectionEnd).trim() : "";
+    const text = handoutQuestion({ ...question, reasoning: selected || question.reasoning }, full);
+    setSession({ mode: full ? "explain" : "hint", text, scope });
     setOpen(true);
     requestAnimationFrame(() => panel.current?.scrollIntoView?.({ block: "nearest" }));
   }

@@ -1022,7 +1022,7 @@ function PackView({
                 {!selfCheck && <details className="text-sm text-text-2">
                   <summary className="min-h-11 cursor-pointer py-3">{isEn ? "My reasoning" : "写下关键判断"}
                     {answers[item.id + "-note"]?.trim() ? (isEn ? " · Draft" : " · 有草稿") : (isEn ? " · Not graded" : " · 不参与判分")}</summary>
-                  <textarea rows={2} maxLength={1000} value={answers[item.id + "-note"] ?? ""}
+                  <textarea data-handout-reasoning rows={2} maxLength={1000} value={answers[item.id + "-note"] ?? ""}
                     aria-label={isEn ? "My reasoning" : "我的关键判断"}
                     placeholder={isEn ? "Which condition changed your next step?" : "哪个条件决定了下一步？也可以写英文卷面句。"}
                     onChange={e => setAnswers(prev => ({ ...prev, [item.id + "-note"]: e.target.value }))}

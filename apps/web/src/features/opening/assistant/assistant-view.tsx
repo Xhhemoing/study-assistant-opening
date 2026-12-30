@@ -497,11 +497,13 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     previousDraftScope.current = draftScope;
   }, [draftScope, draftStore, privacy, isActiveConversation]);
   useEffect(() => {
-    if (draftEdited.current || handoutScope) return;
+    if (draftEdited.current) return;
     const saved = draftStore.read(draftScope);
-    if (saved !== null) { setDraftState(saved); draftRef.current = saved; branchDrafts.current.saved = saved; }
+    if (saved !== null && (!handoutScope || (saved.trim() && saved !== initialDraft && window.confirm("这道题还有未发送的草稿。恢复上次的内容？取消将使用本次提问。")))) {
+      setDraftState(saved); draftRef.current = saved; branchDrafts.current.saved = saved;
+    }
     setDraftUnavailable(draftStore.unavailable);
-  }, [draftScope, draftStore, handoutScope]);
+  }, [draftScope, draftStore, handoutScope, initialDraft]);
   const lastPromptRequest = useRef<string | null>(null);
   useEffect(() => {
     if (!promptRequest || lastPromptRequest.current === promptRequest.id) return;
@@ -1891,7 +1893,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
         <div className="mx-auto flex w-full max-w-[740px] shrink-0 flex-wrap items-center justify-between gap-1 px-3 sm:px-4">
           {!hasReply && !unknownJob ? (
             <div role="group" aria-label="本轮学习方式" className="flex items-center gap-1 rounded-ctl bg-studio-well">
-              {(learningAttempt || studyContext?.attemptId
+              {(learningAttempt || studyContext?.attemptId || handoutScope
                 ? [{ mode: "hint", label: "提示下一步", help: "只给提示" }, { mode: "explain", label: "展开讲解", help: "查看完整讲解，会记录帮助" }] as const
                 : [{ mode: "hint", label: "自主学习", help: "只给提示" }, { mode: "think_together", label: "老师带学", help: "一起理思路" }] as const).map(item =>
                 <button key={item.mode} type="button" aria-label={item.label} title={item.help} aria-pressed={modePrefill?.mode === item.mode}

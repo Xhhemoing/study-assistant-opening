@@ -89,7 +89,7 @@ export function InkSelection({ image, onDismiss, onUse, disabled }: {
       <span>只识别框内笔迹</span>
       <button type="button" className="min-h-11 px-2 text-studio-pine" onClick={onDismiss}>取消</button>
     </div>
-    <img className="max-h-36 w-full rounded-ctl bg-white object-contain" src={image} alt="将要识别的手写区域" />
+    <img className="max-h-36 w-full rounded-ctl bg-studio-panel object-contain" src={image} alt="将要识别的手写区域" />
     <p className="text-xs leading-5 text-text-2">点击识别才会发送上图，按手写识别额度计。题目和其他笔迹不会附带。</p>
     <textarea aria-label="手写转录" rows={2} className="w-full rounded-ctl border border-line bg-bg p-2 text-base" disabled={busy}
       placeholder="可直接填写，或识别后修改" value={text} onChange={event => setText(event.target.value)} />
