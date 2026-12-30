@@ -1,5 +1,6 @@
 "use client";
 
+import { NoteDestination } from "./note-destination";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { Check, LoaderCircle, Undo2, X } from "lucide-react";
 import { useCallback, useEffect, useId, useRef, useState, type RefObject } from "react";
@@ -52,6 +53,7 @@ function SaveSnippetDialogBody({ draft, api, onClose, dialog, identity, descript
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<SnippetSaveResult | { kind: "undo-unknown" } | null>(recovery.receipt?.status === "saved" ? { kind: "saved", documentId: recovery.receipt.documentId } : recovery.receipt?.status === "unknown" ? { kind: "unknown" } : null);
   const [undoPrompt, setUndoPrompt] = useState<UndoPrompt | null>(null);
+  const [existing, setExisting] = useState(false);
   const [dismissed, setDismissed] = useState(false);
   const [seconds, setSeconds] = useState(0);
   const [storageError, setStorageError] = useState("");
@@ -206,6 +208,9 @@ function SaveSnippetDialogBody({ draft, api, onClose, dialog, identity, descript
             <textarea id={textId} className={`${textareaClass} min-h-48`} value={text} maxLength={20_000} disabled={busy || locked} onChange={(event) => setText(event.target.value)} required />
             <p className="text-xs text-text-3">{t.charCountHint(text.length.toLocaleString(openingIntlLocale(locale)))}</p>
           </div>
+          {!locked && !busy && text.trim() && <div><button type="button" aria-expanded={existing} className={secondaryButtonClass} onClick={() => setExisting(!existing)}>
+            {locale === "en" ? "Insert into existing note" : "插入已有笔记"}</button>
+            {existing && <NoteDestination text={text} en={locale === "en"} />}</div>}
           {!valid ? <p className="text-xs leading-5 text-warn">{t.validationHint}</p> : null}
         </>}
         {result?.kind === "failed" ? <p role="alert" className="text-xs leading-6 text-danger">{t.saveFailedPrefix}{result.message}</p> : null}
