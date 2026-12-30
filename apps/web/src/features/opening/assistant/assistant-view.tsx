@@ -119,6 +119,8 @@ export type AssistantViewProps = {
   initialSourceIds?: string[];
   initialPage?: number | null;
   initialDraft?: string;
+  handoutScope?: string;
+  initialMode?: "hint" | "explain";
   /** Explicit selected content appends to this session's draft; it never sends or changes its binding. */
   promptRequest?: { id: string; text: string };
   embedded?: boolean;
@@ -356,7 +358,7 @@ export function AssistantView(props: Props) {
   return <AssistantWorkspace key={identity} {...props} />;
 }
 function AssistantWorkspace({ api: apiProp, initialConversationId = null, implicitResumeVersion, resumeBoundConversation = false, initialCourseId: courseIdProp = null, learningAttempt, task, initialTitle,
-  startFresh = false, initialSourceIds: sourceIdsProp = [], initialPage: pageProp = null, initialDraft = "", promptRequest, embedded = false, agent = false, onConversationChange,
+  startFresh = false, initialSourceIds: sourceIdsProp = [], initialPage: pageProp = null, initialDraft = "", handoutScope, initialMode, promptRequest, embedded = false, agent = false, onConversationChange,
   onConversationReady, companion = false, parked = false, objectHref: providedObjectHref, onStartNew, onStartNewGuardChange, onConversationCreateStateChange, onLocalSubmissionStateChange, onLocalStreamChange, onRetainStateChange, isActiveConversation, interactionDisabled = false, studyContext, studyContextError, onAgentOpenImport, onAgentSwitchSuper, onAgentAnalyzeSources }: Props) {
   const gradedExplanation = useGradedAttemptExplanation(learningAttempt);
   const gradedGuard = useRef(gradedExplanation);
@@ -459,7 +461,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   retainForImplicitResume.current = privacy !== "saved" || Boolean(draft.trim()) || uploadPending || pending || Boolean(queuedRetry)
     || sourceSelection !== null || contextEdited || Boolean(learningAttempt || studyContext?.activityId || studyContext?.attemptId);
   const [draftUnavailable, setDraftUnavailable] = useState(false);
-  const draftScopeFor = (id: string | null) => `${assistantContextScope(studyContext)}:${initialCourseId ?? ""}:${id ?? ""}:${[...initialSourceIds].sort().join(",")}:${initialPage ?? ""}:${learningAttempt?.id ?? ""}`;
+  const draftScopeFor = (id: string | null) => handoutScope && !id ? "handout:" + handoutScope : `${assistantContextScope(studyContext)}:${initialCourseId ?? ""}:${id ?? ""}:${[...initialSourceIds].sort().join(",")}:${initialPage ?? ""}:${learningAttempt?.id ?? ""}`;
   const draftScope = draftScopeFor(learningAttempt ? initialConversationId : conversationId ?? initialConversationId);
   useEmbeddedStudyConversation(embedded && privacy === "saved" && !studyContextError ? studyContext : undefined, conversationId);
   const canvasScope = privacy === "saved" ? conversationId ?? draftScope : null;
@@ -495,11 +497,11 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     previousDraftScope.current = draftScope;
   }, [draftScope, draftStore, privacy, isActiveConversation]);
   useEffect(() => {
-    if (draftEdited.current) return;
+    if (draftEdited.current || handoutScope) return;
     const saved = draftStore.read(draftScope);
     if (saved !== null) { setDraftState(saved); draftRef.current = saved; branchDrafts.current.saved = saved; }
     setDraftUnavailable(draftStore.unavailable);
-  }, [draftScope, draftStore]);
+  }, [draftScope, draftStore, handoutScope]);
   const lastPromptRequest = useRef<string | null>(null);
   useEffect(() => {
     if (!promptRequest || lastPromptRequest.current === promptRequest.id) return;
@@ -524,7 +526,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   const [tutorActions, setTutorActions] = useState<ThinTutorAction[]>([]);
   const [tutorActionError, setTutorActionError] = useState("");
   const abortRef = useRef<AbortController | null>(null);
-  const [modePrefill, setModePrefill] = useState<{ mode: TutorMode; nonce: number; fromSpeech?: boolean } | null>(null);
+  const [modePrefill, setModePrefill] = useState<{ mode: TutorMode; nonce: number; fromSpeech?: boolean } | null>(initialMode ? { mode: initialMode, nonce: 1 } : null);
   const modePrefillNonceRef = useRef(0);
   const [unknownJob, setUnknownJob] = useState<JobStatusResponse | null>(null);
   const [recoveryNow, setRecoveryNow] = useState(Date.now);
@@ -1942,6 +1944,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
             reopen={!!createdForCanvas && createdForCanvas === canvasScope}
             sources={requestSourceIds.map(id => sourceNames[id] ?? "所选资料")}
             disabled={composerBusy || waitingForUnknown}
+            suggestion={lastReply?.role === "assistant" && lastReply.status === "complete" && !lastReply.systemQuery && coveredReply !== lastReply.id ? lastReply.text : undefined}
             onAppend={appendToQuestion} />
         </div>
       ) : null}

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { CheckCircle2, ChevronLeft, ChevronRight, Lock, RotateCcw, ShieldAlert, X } from "lucide-react";
 import type { CompiledExamPack, PublicCompiledExamItem } from "@aistudy/domain";
 import { getVerifiedSessionNamespace } from "../../../auth/session-identity";
-import { INTAKE_STORAGE_ERROR, openAgentDraft } from "../../assistant/agent-intake";
+import { HandoutQuestion } from "./handout-question";
 import { useStudyAssistantContext } from "../../assistant/current-study-context";
 import { FreeProof } from "./free-proof";
 import { MathProse } from "./math1-formula-text";
@@ -1029,21 +1029,10 @@ function PackView({
                     className="w-full rounded-ctl border border-line bg-studio-panel p-3 text-base text-text" />
                   <p>{isEn ? "Saved in this browser. Checking an answer doesn't send this note." : "草稿保存在当前浏览器，检查答案时不会发送。"}</p>
                 </details>}
-                {key !== PACK_PROGRESS_KEY && <button type="button" disabled={isBusy || unsaved}
-                  className="min-h-11 text-sm font-medium text-studio-pine underline underline-offset-4" onClick={() => {
-                    if (key !== progressKey()) return;
-                    const note = answers[item.id + "-note"]?.trim();
-                    const text = [
-                      isEn ? "Please explain the key step, then show the full working." : "请用中文解释关键判断，再完整推导。英文题请在最后给出能写在卷面上的英文步骤。",
-                      item.prompt,
-                      instructions && (isEn ? "Exam instructions · " : "考场要求 · ") + instructions,
-                      val.trim() && (isEn ? "My answer · " : "我的作答 · ") + val,
-                      note && (isEn ? "My reasoning · " : "我的思路 · ") + note,
-                    ].filter(Boolean).join("\n\n");
-                    if (!openAgentDraft({ text })) setErrorById(prev => ({ ...prev, [item.id]: isEn ? "Could not save the draft. Please copy it first." : INTAKE_STORAGE_ERROR }));
-                  }}>
-                  {isEn ? "Draft a question with my work" : "把题目和思路带到助手草稿"}
-                </button>}
+                {key !== PACK_PROGRESS_KEY && <HandoutQuestion key={item.id} disabled={isBusy || unsaved}
+                  packId={pack.packId} itemId={item.id} label={item.label} en={isEn} prompt={item.prompt}
+                  instructions={instructions || undefined} answer={val} reasoning={answers[item.id + "-note"] ?? ""}
+                  onHelp={() => setAssistedMap(prev => ({ ...prev, [item.id]: "hint" }))} />}
               </>}
               {validPlan(grade?.variantPlan) && <VariantButtons packId={pack.packId} vaultToken={vaultToken} itemId={item.id}
                 plan={grade.variantPlan} isEn={isEn} onOpen={setVariant}
