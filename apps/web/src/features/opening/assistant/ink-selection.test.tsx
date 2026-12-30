@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { cropInk, InkSelection, paperBox, readInkReply } from "./ink-selection";
+import { evaluateDirection } from "../practice/math1/form-probe";
 import { handoutQuestion } from "../practice/math1/handout-question";
 
 vi.mock("../../auth/session-identity", () => ({
@@ -17,6 +18,13 @@ it("keeps the same work and separates the requested depth", () => {
   expect(handoutQuestion(q, false)).toContain(q.reasoning);
   expect(handoutQuestion(q, true)).toContain(q.answer);
   expect(handoutQuestion(q, false)).not.toEqual(handoutQuestion(q, true));
+});
+
+it("recomputes a direction when the cross term changes", () => {
+  const prompt = "Classify q(x,y) = 4x² + 12xy + 9y² over the reals.";
+  expect(evaluateDirection(prompt, "3", "−2")?.value).toBe(0);
+  expect(evaluateDirection(prompt.replace("12xy", "14xy"), "3", "-2")?.value).toBe(-12);
+  expect(evaluateDirection(prompt, "", "-2")).toBeNull();
 });
 
 it("crops reverse selections without including undone strokes", () => {

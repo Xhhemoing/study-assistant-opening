@@ -1031,7 +1031,7 @@ function PackView({
                 </details>}
                 {key !== PACK_PROGRESS_KEY && <HandoutQuestion key={item.id} disabled={isBusy || unsaved}
                   packId={pack.packId} itemId={item.id} label={item.label} en={isEn} prompt={item.prompt}
-                  instructions={instructions || undefined} answer={val} reasoning={answers[item.id + "-note"] ?? ""}
+                  form={item.practiceFocus === "form"} instructions={instructions || undefined} answer={val} reasoning={answers[item.id + "-note"] ?? ""}
                   onHelp={() => setAssistedMap(prev => ({ ...prev, [item.id]: "hint" }))} />}
               </>}
               {validPlan(grade?.variantPlan) && <VariantButtons packId={pack.packId} vaultToken={vaultToken} itemId={item.id}

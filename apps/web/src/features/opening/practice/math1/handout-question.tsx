@@ -3,13 +3,14 @@
 import { lazy, Suspense, useRef, useState } from "react";
 import { getVerifiedSessionNamespace } from "../../../auth/session-identity";
 import { safeStorage } from "../../v3/storage/safe-storage";
+import { FormProbe } from "./form-probe";
 import { TransitionLink } from "../../v3/motion/view-transition";
 
 const Assistant = lazy(() => import("../../assistant/assistant-view").then(module => ({ default: module.AssistantView })));
 
 type Question = {
   packId: string; itemId: string; label: string; prompt: string; instructions?: string;
-  answer: string; reasoning: string; en: boolean;
+  answer: string; reasoning: string; en: boolean; form?: boolean;
 };
 
 export function handoutQuestion(q: Question, full: boolean) {
@@ -52,6 +53,7 @@ export function HandoutQuestion({ disabled, onHelp, ...question }: Question & { 
         </>}
       {conversation && <TransitionLink className={action + " inline-flex items-center"} href={"/opening/agent?conversation=" + encodeURIComponent(conversation)}>{en ? "Open discussion" : "回看本题对话"}</TransitionLink>}
     </div>
+    {session && session.scope === scope && open && question.form && <FormProbe prompt={question.prompt} en={en} />}
     {session && session.scope === scope && <div hidden={!open} className="h-[min(72dvh,640px)] overflow-hidden rounded-panel border border-line">
       <Suspense fallback={<p role="status">{en ? "Opening…" : "正在打开助手…"}</p>}>
         <Assistant startFresh embedded initialTitle={label} handoutScope={scope} initialDraft={session.text} initialMode={session.mode}
