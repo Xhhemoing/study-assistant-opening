@@ -52,10 +52,10 @@ export function loadPendingSnippet(input: {
   try { raw = (input.storage ?? window.sessionStorage).getItem(storageKey); } catch { return err("storage-unavailable", "当前无法读取浏览器暂存区，请恢复存储后重试。"); }
   if (raw === null) return err("missing", "未找到对应的待插入片段，可能已被取消或跨标签页失效。");
   const payload = parseInsertSnippetPayload(raw);
-  if (!payload) return err("malformed", "待插入片段格式异常，已保留原记录且不会写入笔记。");
+  if (!payload) return err("malformed", "无法读取这段文字，笔记保持原样。");
   if (payload.namespace !== input.currentNamespace) return err("namespace-mismatch", "待插入片段不属于当前账号会话，已拦截且保留原记录。");
   if (payload.documentId !== input.documentId) return err("document-mismatch", "待插入片段对应的不是当前这篇笔记，已拦截且保留原记录。");
-  if (!payload.text.trim()) return err("empty-text", "待插入片段内容为空，未写入笔记。");
+  if (!payload.text.trim()) return err("empty-text", "这段文字是空的，笔记保持原样。");
   return { status: "ready", snippetId, storageKey, payload };
 }
 

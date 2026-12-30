@@ -37,7 +37,7 @@ export function SnippetInsertPanel({
   if (pending.status === "none") return null;
   if (pending.status === "error") {
     return (
-      <section role="alert" aria-label="待插入片段校验未通过" className="mb-4 rounded-card border border-vermilion/35 bg-vermilion-soft px-4 py-3 text-sm text-text">
+      <section role="alert" aria-label="无法插入选段" className="mb-4 rounded-card border border-vermilion/35 bg-vermilion-soft px-4 py-3 text-sm text-text">
         <p className="font-medium text-vermilion">未能载入外部选段</p>
         <p className="mt-1 text-xs leading-5 text-text-2">{pending.message}</p>
         <button type="button" className={`${ui.quiet} mt-2`} onClick={onCancel}>关闭提示</button>
@@ -63,7 +63,7 @@ export function SnippetInsertPanel({
       <div className="mt-3 grid gap-3 sm:grid-cols-2">
         <div className="min-w-0 rounded-xl border border-line bg-surface p-3">
           <p className="text-xs font-medium text-text-3">{anchorBlock ? `原稿参考 · 第 ${anchorIndex + 1} 段（保留不动）` : "原稿参考"}</p>
-          <p className="mt-1.5 max-h-40 overflow-y-auto whitespace-pre-wrap text-sm leading-6 text-text-2">{anchorBlock?.text.trim() ? anchorBlock.text : "当前段落为空白，将保留原段并紧接其后写入。"}</p>
+          <p className="mt-1.5 max-h-40 overflow-y-auto whitespace-pre-wrap text-sm leading-6 text-text-2">{anchorBlock?.text.trim() ? anchorBlock.text : "这里是空段。新内容会插在它的下一行。"}</p>
         </div>
         <label className="min-w-0 rounded-xl border border-vermilion/40 bg-vermilion-wash p-3">
           <span className="block text-xs font-medium text-vermilion">本次改动 · 将插入的新段（可编辑）</span>

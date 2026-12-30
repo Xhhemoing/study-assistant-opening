@@ -291,7 +291,7 @@ export function DocumentEditor({
       }
       const nextBlocks = editorBlocksToDraftBlocks(editor.document);
       if (!nextBlocks.some((block) => block.id === newBlockId)) {
-        setSnippetError("选段未能写入当前段落，请重试");
+        setSnippetError("没能插入这段文字，请重试");
         return;
       }
       const savedLocally = updateSafetyCopy({
