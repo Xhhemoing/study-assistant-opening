@@ -2070,7 +2070,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
         ))}
       />
     ) : null}
-    {snippetDraft ? <SaveSnippetDialog draft={snippetDraft} api={api} onClose={() => setSnippetDraft(null)} /> : null}
+    {snippetDraft ? <SaveSnippetDialog draft={snippetDraft} conversationId={snippetDraft.input.savedTurnId ? conversationId : null} api={api} onClose={() => setSnippetDraft(null)} /> : null}
     {cardDraft ? <CreateCardDialog draft={cardDraft.input} api={api} onClose={() => setCardDraft(null)} /> : null}
     <ResponsiveInspector open={contextOpen} onClose={() => setContextOpen(false)} title="参考资料" id="exploration-context">
       <Link href="/opening/agent?panel=suggestions&tab=memory" className={`${secondaryButtonClass} mb-4`}>管理学习记忆</Link>

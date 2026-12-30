@@ -70,6 +70,7 @@ export function SnippetInsertPanel({
           <textarea aria-label="编辑待插入选段" className="mt-1.5 min-h-28 w-full resize-y rounded-lg border border-vermilion/30 bg-surface px-2.5 py-2 text-sm leading-6 text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-vermilion/50" value={text} onChange={(e) => setText(e.target.value)} disabled={busy} />
         </label>
       </div>
+      {pending.payload.conversationId && <p className="mt-2 text-xs text-text-2">段末将附上「回看原对话」链接。</p>}
       {error ? <p role="alert" className="mt-2.5 text-xs text-vermilion">{error}（待插入选段已保留，可直接重试）</p> : null}
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <button type="button" className={ui.primary} disabled={busy || !text.trim()} onClick={() => onInsert({ targetBlockId, text })}>{busy ? "正在插入…" : "确认插入到此处"}</button>

@@ -3,6 +3,8 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { publishVerifiedSessionIdentity } from "../../auth/session-identity";
+import { getVerifiedSessionNamespace } from "../../auth/session-identity";
+import { loadPendingSnippet } from "../editor/snippet-insert";
 import { SaveSnippetDialog } from "./save-snippet-dialog";
 import { MessageList } from "./message-list";
 import { readSnippetSaveReceipt, saveSnippetWithReceipt, snippetSaveIdentity, startAnotherSnippetSave, subscribeSnippetSave } from "./snippet-save-receipt";
@@ -21,6 +23,30 @@ beforeEach(() => {
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); clearIdentity(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 const draft = () => ({ title: "原题解释", text: "保留原文", provenanceId: crypto.randomUUID() });
 const documentId = "11111111-1111-4111-8111-111111111111";
+it("previews an existing note without creating a new one and retains only a saved conversation reference", async () => {
+  const conversationId = crypto.randomUUID();
+  const createSnippet = vi.fn();
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ documents: [
+    { id: documentId, title: "二次型", lifecycle: "active" },
+  ] })));
+  for (const saved of [true, false]) {
+    const input = saved ? { title: "方向", text: "试 (3,−2)", savedTurnId: crypto.randomUUID() } : draft();
+    await act(async () => root.render(<SaveSnippetDialog key={String(saved)} draft={{ input }} conversationId={conversationId} api={{ createSnippet }} onClose={vi.fn()} />));
+    await act(async () => Array.from(host.querySelectorAll("button")).find(b => b.textContent === "插入已有笔记")!.click());
+    await act(async () => host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+    expect(createSnippet).not.toHaveBeenCalled();
+    const link = host.querySelector<HTMLAnchorElement>("a[href*='insertSnippet']")!;
+    link.addEventListener("click", event => event.preventDefault());
+    await act(async () => link.click());
+    expect(new URL(link.href).searchParams.get("conversation")).toBe(saved ? conversationId : null);
+    const result = loadPendingSnippet({ search: link.search, documentId, currentNamespace: getVerifiedSessionNamespace() });
+    expect(result.status).toBe("ready");
+    if (result.status !== "ready") throw new Error("missing note preview");
+    expect(result.payload.text).toBe(input.text);
+    expect(result.payload.conversationId).toBe(saved ? conversationId : undefined);
+  }
+});
+
 it("dismisses the nonmodal undo prompt before the reader when focus returns to its tools", async () => {
   const onClose = vi.fn();
   const readerEscape = vi.fn();

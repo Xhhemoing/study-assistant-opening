@@ -287,7 +287,10 @@ export function DocumentEditor({
           return;
         }
         const plan = planSnippetInsertion(liveBlocks, input.targetBlockId, input.text, newBlockId);
-        editor.insertBlocks([{ id: newBlockId, type: "paragraph", content: input.text }], plan.anchorBlockId!, "after");
+        const source = pendingSnippet.payload.conversationId;
+        const content = source ? [input.text + "\n", { type: "link" as const,
+          href: "/opening/agent?conversation=" + source, content: "回看原对话" }] : input.text;
+        editor.insertBlocks([{ id: newBlockId, type: "paragraph", content }], plan.anchorBlockId!, "after");
       }
       const nextBlocks = editorBlocksToDraftBlocks(editor.document);
       if (!nextBlocks.some((block) => block.id === newBlockId)) {

@@ -1,10 +1,11 @@
+import { validConversationId } from "../assistant/conversation-links";
 import { createBlockId, type LocalDraftBlock } from "./local-draft";
 
 export const INSERT_SNIPPET_QUERY_PARAM = "insertSnippet";
 export const INSERT_SNIPPET_STORAGE_PREFIX = "opening:insert-snippet:";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export type InsertSnippetPayload = { documentId: string; text: string; namespace: string };
+export type InsertSnippetPayload = { documentId: string; text: string; namespace: string; conversationId?: string };
 export type PendingSnippetLoad =
   | { status: "none" }
   | { status: "ready"; snippetId: string; storageKey: string; payload: InsertSnippetPayload }
@@ -30,7 +31,8 @@ export function parseInsertSnippetPayload(raw: string | null): InsertSnippetPayl
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
     const r = parsed as Record<string, unknown>;
     if (typeof r.documentId !== "string" || typeof r.text !== "string" || typeof r.namespace !== "string") return null;
-    return { documentId: r.documentId, text: r.text, namespace: r.namespace };
+    return { documentId: r.documentId, text: r.text, namespace: r.namespace,
+      ...(typeof r.conversationId === "string" && validConversationId(r.conversationId) ? { conversationId: r.conversationId } : {}) };
   } catch { return null; }
 }
 
