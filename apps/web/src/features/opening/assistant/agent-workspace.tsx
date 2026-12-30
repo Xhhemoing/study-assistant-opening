@@ -2,7 +2,7 @@
 
 import type { ConversationSummary } from "@aistudy/contracts";
 import { Drawer } from "@aistudy/ui";
-import { Command, Inbox, Link2, PanelLeftClose, PanelLeftOpen, Plus, Search, Upload, X } from "lucide-react";
+import { Command, Inbox, Layers, Link2, PanelLeftClose, PanelLeftOpen, Plus, Search, Upload, X } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { createOpeningApi, type OpeningApi } from "../client/api";
@@ -569,6 +569,7 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
   };
 
   const visible = filterConversations(rows ?? [], query);
+  const taskCount = useMemo(() => (rows ?? []).filter(row => Boolean(row.agentRun)).length, [rows]);
 
   const renderConversationNav = () => (
     <>
@@ -709,10 +710,32 @@ export function AgentWorkspace({ initialMode = "chat", initialRunId = null, init
             <button ref={expandRailTriggerRef} type="button" className={`inline-flex size-9 items-center justify-center rounded-[9px] text-text-2 transition-colors hover:bg-studio-well hover:text-studio-pine max-lg:hidden ${railOpen ? "opacity-55 hover:opacity-100" : ""}`} aria-label={railOpen ? "收起会话列表" : "展开会话列表"} aria-expanded={railOpen} onClick={() => { if (railOpen) setRailOpen(false); else { if (compactViewport && suggestionsOpen) setPanelState(false); setRailOpen(true); expandRailTriggerRef.current?.focus({ preventScroll: true }); } }}>
               {railOpen ? <PanelLeftClose size={16} aria-hidden="true" /> : <PanelLeftOpen size={16} aria-hidden="true" />}
             </button>
-            <div className="inline-flex shrink-0 items-center gap-0.5 rounded-[12px] border border-line bg-surface p-1 text-[13px] text-text-2" role="group" aria-label="工作区模式">
-              <button type="button" aria-pressed={mode === "chat"} onClick={() => switchMode("chat")} className="min-h-8 whitespace-nowrap rounded-[9px] px-3 font-medium transition-colors hover:text-studio-pine aria-pressed:bg-studio-pine aria-pressed:font-semibold aria-pressed:text-studio-on-pine">对话</button>
-              <button type="button" aria-pressed={mode === "super"} onClick={() => switchMode("super")} className="min-h-8 whitespace-nowrap rounded-[9px] px-3 font-medium transition-colors hover:text-studio-pine aria-pressed:bg-studio-pine aria-pressed:font-semibold aria-pressed:text-studio-on-pine">派任务</button>
-            </div>
+            {mode === "super" ? (
+              <button
+                type="button"
+                data-agent-mode-action="chat"
+                onClick={() => switchMode("chat")}
+                className="inline-flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[10px] border border-line bg-surface px-3 text-xs font-medium text-text transition-colors hover:border-studio-pine/40 hover:bg-studio-pine-soft/45 hover:text-studio-pine focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-studio-pine"
+              >
+                对话
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-agent-mode-action="super"
+                onClick={() => switchMode("super")}
+                title="整理笔记、复习卡与组合任务"
+                className="inline-flex min-h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[10px] border border-line bg-surface px-3 text-xs font-medium text-text-2 transition-colors hover:border-studio-pine/40 hover:bg-studio-pine-soft/45 hover:text-studio-pine focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-studio-pine"
+              >
+                <Layers size={13} aria-hidden="true" />
+                <span>派任务</span>
+                {taskCount > 0 ? (
+                  <span className="inline-flex min-w-4 items-center justify-center rounded-pill bg-studio-well px-1 text-micro tabular-nums text-text-3">
+                    {taskCount}
+                  </span>
+                ) : null}
+              </button>
+            )}
             <h1 className="sr-only">AI 助手</h1>
             {!showRailPrimaryNew ? newChatLink(false) : null}
           </div>

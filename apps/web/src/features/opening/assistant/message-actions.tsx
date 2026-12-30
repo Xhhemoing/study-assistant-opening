@@ -6,6 +6,7 @@ import {
   FilePlus2,
   Layers2,
   MoreHorizontal,
+  RotateCcw,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { secondaryButtonClass } from "../design/ui";
@@ -23,6 +24,8 @@ export function MessageActions({
   onReplyMode,
   onQuickReply,
   onOpenMindMap,
+  onRegenerate,
+  regenerateDisabled = false,
   onSave,
   onCreateCard,
   showExplanationControls = true,
@@ -34,6 +37,8 @@ export function MessageActions({
   onReplyMode?: (mode: "hint" | "explain") => void;
   onQuickReply?: (action: "practice" | "rephrase") => void;
   onOpenMindMap?: () => void;
+  onRegenerate?: () => void;
+  regenerateDisabled?: boolean;
   onSave?: () => void;
   onCreateCard?: () => void;
   showExplanationControls?: boolean;
@@ -177,6 +182,21 @@ export function MessageActions({
                 {copied ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
                 <span>{copied ? "已复制回答" : "复制回答"}</span>
               </button>
+              {onRegenerate ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={regenerateDisabled}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    onRegenerate();
+                  }}
+                  className="flex min-h-[36px] w-full items-center gap-2 rounded-ctl px-3 text-left text-xs text-text-2 hover:bg-surface-2 hover:text-text disabled:opacity-50"
+                >
+                  <RotateCcw size={13} aria-hidden="true" />
+                  <span>重新回答</span>
+                </button>
+              ) : null}
               {onOpenMindMap ? (
                 <button
                   type="button"
@@ -248,6 +268,17 @@ export function MessageActions({
         </div>
       </div>
 
+      {onRegenerate ? (
+        <button
+          type="button"
+          disabled={regenerateDisabled}
+          onClick={onRegenerate}
+          title="重新生成一版回答，保留原回答以便切换对比"
+          className={secondaryButtonClass}
+        >
+          <RotateCcw size={13} aria-hidden="true" />重新回答
+        </button>
+      ) : null}
       {onQuickReply ? <button type="button" onClick={() => onQuickReply("practice")}
         title="发送一道新题请求，保留输入框里的草稿。对话练习不计入独立成绩。"
         className="inline-flex min-h-9 items-center rounded-pill bg-accent-soft px-3 text-sm font-medium text-accent transition-colors hover:bg-accent hover:text-on-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring motion-reduce:transition-none">
