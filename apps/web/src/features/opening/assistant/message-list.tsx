@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowUpRight, BookMarked, Download, Eye, FileText, Headphones, Play, Presentation, ShieldAlert, Sparkles } from "lucide-react";
+import { ArrowUpRight, BookMarked, ChevronLeft, ChevronRight, Download, Eye, FileText, Headphones, Pencil, Play, Presentation, ShieldAlert, Sparkles } from "lucide-react";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import type { Citation } from "@aistudy/contracts";
 import { buildExplicitAiContentLabel, TUTOR_CANCELLED_MESSAGE } from "@aistudy/domain";
@@ -46,6 +46,8 @@ import { secondaryButtonClass } from "../design/ui";
 import { libraryNotePath } from "../editor/library-paths";
 import { ExploreSavedDrafts } from "./explore-saved-drafts";
 import { ExplorationEmptyState } from "./exploration-empty-state";
+import { readStudyDraft, studyDraft } from "./composer";
+import type { MessageVersionBadge } from "./message-versions";
 
 /** LAB-U01: a page refusal (turn status `clarify`) is a follow-up question, not a failure. */
 export const CLARIFY_FOLLOW_UP = "追问：要讲哪份材料的哪一页？请在「参考资料」里重新选择材料和页码后再问。";
@@ -81,6 +83,13 @@ type Props = {
   /** Saved assistant turn that ended without an answer and may be sent again. */
   retryTurnId?: string | null;
   onRetry?: () => void;
+  versionBadges?: Readonly<Record<string, MessageVersionBadge>>;
+  hiddenVersionCount?: number;
+  showAllVersions?: boolean;
+  onToggleShowAllVersions?: () => void;
+  onSelectVersion?: (groupId: string, index: number) => void;
+  onRegenerate?: (message: ChatMessageView) => void;
+  onEditUserMessage?: (message: ChatMessageView, nextText: string) => Promise<{ accepted: boolean; error?: string }>;
   /** Replaces "正在思考…" while a reply has no text yet (e.g. the slow-wait copy). */
   pendingLabel?: string;
   activeLectureMessageId?: string | null;
@@ -308,7 +317,7 @@ function MessageCitationList({
   );
 }
 
-export const MessageList = memo(function MessageList({ messages, coveredReply, onUncover, agent = false, showExplanationControls = true, objectHref = href => href, compact = false, historyTruncated, currentVersions = {}, sourceNames = {}, onPrompt, onAgentOpenReference, onAgentOpenImport, onAgentSwitchSuper, onReplyMode, onQuickReply, onSaveSnippet, directSaveApi, onCreateCard, disabled = false, studyMode = false, queryAvailable = false, onStarter, retryTurnId = null, onRetry, pendingLabel, artifactsEnabled: artifactsEnabledProp, proseEnabled: proseEnabledProp, activeLectureMessageId = null, activeLectureStep = 0, lecturePlaying = false, onStartLecture: _onStartLecture, onLectureStepChange, onLecturePlayingChange, onExitLecture, onLectureInterrupt, onDrillTerm: _onDrillTerm, activeDrillTerm: _activeDrillTerm = null, activeDrillMessageId: _activeDrillMessageId = null, onOpenMindMap, scrollToMessageId = null, onScrolledToMessage }: Props) {
+export const MessageList = memo(function MessageList({ messages, coveredReply, onUncover, agent = false, showExplanationControls = true, objectHref = href => href, compact = false, historyTruncated, currentVersions = {}, sourceNames = {}, onPrompt, onAgentOpenReference, onAgentOpenImport, onAgentSwitchSuper, onReplyMode, onQuickReply, onSaveSnippet, directSaveApi, onCreateCard, disabled = false, studyMode = false, queryAvailable = false, onStarter, retryTurnId = null, onRetry, versionBadges, hiddenVersionCount = 0, showAllVersions = false, onToggleShowAllVersions, onSelectVersion, onRegenerate, onEditUserMessage, pendingLabel, artifactsEnabled: artifactsEnabledProp, proseEnabled: proseEnabledProp, activeLectureMessageId = null, activeLectureStep = 0, lecturePlaying = false, onStartLecture: _onStartLecture, onLectureStepChange, onLecturePlayingChange, onExitLecture, onLectureInterrupt, onDrillTerm: _onDrillTerm, activeDrillTerm: _activeDrillTerm = null, activeDrillMessageId: _activeDrillMessageId = null, onOpenMindMap, scrollToMessageId = null, onScrolledToMessage }: Props) {
   const { chatArtifacts, chatProse } = useOpeningCapabilities();
   const { locale } = useOpeningLocale();
   const diagnostics = useDiagnosticsEnabled();
@@ -325,6 +334,7 @@ export const MessageList = memo(function MessageList({ messages, coveredReply, o
   const streamedReplies = useRef(new Set(messages.filter(message => message.streamed).map(message => message.id)));
   const retainedThinking = useRef(new Map<string, { thinking: string; elapsedSeconds: number }>());
   const [announcement, setAnnouncement] = useState("");
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const lastMessage = messages.at(-1);
   const latestAssistantId = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -475,6 +485,14 @@ export const MessageList = memo(function MessageList({ messages, coveredReply, o
   return <div className="relative flex min-h-0 flex-1"><p className="sr-only" role="status" aria-live="polite" aria-atomic="true" data-reply-announcement="true">{announcement}</p><div ref={scrollArea} onMouseUp={handleSelectionCapture} onScroll={event => { const area = event.currentTarget; following.current = latestScrollTop(area) - area.scrollTop <= 48; if (following.current) setUnread(false); if (selectionBar) setSelectionBar(null); }} className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-y-contain bg-bg px-5 py-6 sm:px-7" role="log" aria-live="off" aria-busy={messages.some(message => message.status === "pending")} aria-label="学习对话">
     {!studyMode && !compact ? <ExploreSavedDrafts /> : null}
     {historyTruncated ? <p className="mb-5 rounded-lg bg-warn-soft px-3.5 py-2.5 text-xs leading-6 text-warn ring-1 ring-warn/20">更早的对话已折叠，这里只显示最近的部分。</p> : null}
+    {(hiddenVersionCount > 0 || showAllVersions) && onToggleShowAllVersions ? (
+      <div className="mb-4 flex items-center justify-between gap-2 rounded-lg border border-line bg-surface px-3 py-1.5 text-xs text-text-2">
+        <span>{showAllVersions ? "正在显示全部历史版本（原记录已保留）" : `已折叠 ${hiddenVersionCount} 条历史版本`}</span>
+        <button type="button" className="min-h-7 font-medium text-studio-pine underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" onClick={onToggleShowAllVersions}>
+          {showAllVersions ? "按版本收起" : "展开全部"}
+        </button>
+      </div>
+    ) : null}
     {!messages.length ? agent ? <ExplorationEmptyState disabled={disabled} onPrompt={onPrompt} onOpenReference={onAgentOpenReference} onOpenImport={onAgentOpenImport} onSwitchToSuper={onAgentSwitchSuper} /> : <div className={`mx-auto flex w-full max-w-lg flex-1 flex-col justify-center motion-safe:animate-enter ${compact ? "py-4" : "py-12"}`}>
       <span className="mb-4 inline-flex self-start" aria-hidden="true"><AiSpark size={compact ? 28 : 36} /></span>
       <h2 className="font-serif text-xl font-medium leading-7 text-text">想弄懂什么？</h2>
@@ -499,7 +517,11 @@ export const MessageList = memo(function MessageList({ messages, coveredReply, o
       const messageLectureSteps = lectureStepsByMessage[message.id] ?? [];
       const isLectureActiveHere = exploreEnabled && activeLectureMessageId === message.id && messageLectureSteps.length >= 2;
       const hasPreservedPartial = message.role === "assistant" && message.status === "failed" && Boolean(message.streamed) && Boolean(message.text.trim()) && !stopped;
-      return <li key={message.id} tabIndex={-1} ref={element => { if (element) messageListItems.current[message.id] = element; else delete messageListItems.current[message.id]; }} className={message.role === "user" ? "well-recessed ml-4 self-end rounded-[20px] rounded-br-md px-4 py-2.5 text-text sm:ml-12" : "w-full min-w-0 motion-safe:animate-enter"}>
+      const versionBadge = versionBadges?.[message.id];
+      const canEditUser = message.role === "user" && Boolean(onEditUserMessage) && !message.systemQuery && (!message.status || message.status === "complete");
+      const canRegenerate = message.role === "assistant" && Boolean(onRegenerate) && !message.systemQuery && (!message.status || message.status === "complete");
+      const isEditing = canEditUser && editingMessageId === message.id;
+      return <li key={message.id} tabIndex={-1} ref={element => { if (element) messageListItems.current[message.id] = element; else delete messageListItems.current[message.id]; }} className={message.role === "user" ? `well-recessed ml-4 self-end rounded-[20px] rounded-br-md px-4 py-2.5 text-text sm:ml-12 ${isEditing ? "w-full max-w-[min(100%,52ch)]" : ""}` : "w-full min-w-0 motion-safe:animate-enter"}>
       <p className={`mb-1.5 flex items-center gap-2 text-xs font-medium text-text-2`}>{message.role === "user" ? "你" : <><AiSpark size={20} />学习助理</>}</p>
       {message.role === "assistant" && message.querySteps?.length ? <details className="mb-2 text-xs text-text-2" data-query-steps>
         <summary className="inline-flex min-h-7 cursor-pointer list-none items-center gap-1.5 rounded-pill px-2 hover:bg-text/5 [&::-webkit-details-marker]:hidden">
@@ -524,7 +546,18 @@ export const MessageList = memo(function MessageList({ messages, coveredReply, o
           }}
         />
       ) : null}
-      {isLectureActiveHere ? (
+      {isEditing ? (
+        <UserMessageEditor
+          initialText={message.text}
+          disabled={disabled}
+          onCancel={() => setEditingMessageId(null)}
+          onSubmit={async nextText => {
+            const result = await onEditUserMessage!(message, nextText);
+            if (result.accepted) setEditingMessageId(null);
+            return result;
+          }}
+        />
+      ) : isLectureActiveHere ? (
         <LecturePlayer
           steps={messageLectureSteps}
           activeStep={activeLectureStep}
@@ -619,10 +652,32 @@ export const MessageList = memo(function MessageList({ messages, coveredReply, o
       ) : null}
       {message.status === "clarify" ? <p role="note" className="mt-2 text-xs text-warn">{CLARIFY_FOLLOW_UP}</p> : null}
       {agent && message.role === "assistant" && !proseEnabled && message.status !== "failed" && message.status !== "outcome_unknown" ? <p data-ai-content-label="assistant" data-ai-synthesis-badge="explicit" className="mt-3 inline-flex select-none rounded-pill border border-line bg-surface-2 px-2 py-0.5 text-micro text-text-3">{buildExplicitAiContentLabel(locale, "assistant")}</p> : null}
-      {lastAssistant || saveAvailability !== "hidden" ? <MessageActions showExplanationControls={showExplanationControls}
+      {(canEditUser && !isEditing) || (versionBadge && onSelectVersion && message.role === "user") ? (
+        <div className="mt-1.5 flex flex-wrap items-center justify-end gap-2 text-xs text-text-3">
+          {versionBadge && onSelectVersion ? <VersionPager badge={versionBadge} onSelect={onSelectVersion} disabled={disabled} /> : null}
+          {canEditUser && !isEditing ? (
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => setEditingMessageId(message.id)}
+              className="inline-flex min-h-7 items-center gap-1 rounded-pill px-2 text-xs text-text-2 hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:opacity-50"
+            >
+              <Pencil size={12} aria-hidden="true" />编辑
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {versionBadge && onSelectVersion && message.role === "assistant" ? (
+        <div className="mt-2 flex items-center gap-2 text-xs text-text-3">
+          <VersionPager badge={versionBadge} onSelect={onSelectVersion} disabled={disabled} />
+        </div>
+      ) : null}
+      {lastAssistant || saveAvailability !== "hidden" || canRegenerate ? <MessageActions showExplanationControls={showExplanationControls}
         text={message.text}
         onQuickReply={lastAssistant && !disabled && !studyMode && !message.systemQuery ? onQuickReply : undefined}
         onOpenMindMap={exploreEnabled && message.id === latestAssistantId ? onOpenMindMap : undefined}
+        onRegenerate={canRegenerate ? () => onRegenerate!(message) : undefined}
+        regenerateDisabled={disabled}
         onPrompt={lastAssistant && !disabled ? onPrompt : undefined} onReplyMode={lastAssistant && !disabled && !message.systemQuery ? onReplyMode : undefined} onSave={!directSaveApi && saveAvailability === "available" && onSaveSnippet ? () => saveSnippet(message) : undefined} onCreateCard={saveAvailability === "available" && onCreateCard ? () => createCard(message) : undefined} missingProvenance={saveAvailability === "missing_provenance"} querySaveUnsupported={saveAvailability === "query_not_supported"} /> : null}
       {directSaveApi && saveAvailability === "available" ? <DirectSnippetSave message={message} api={directSaveApi} objectHref={objectHref} selection={() => selectedTextFor(message)} /> : null}
     </li>; })}</ul>}
@@ -668,4 +723,103 @@ function DirectSnippetSave({ message, api, objectHref, selection }: { message: C
     {status === "unavailable" ? <p role="alert" className="text-warn">暂时无法确认是否已保存，先不重复保存。请到笔记列表看一下。</p> : null}
     {status === "saved" && documentId ? <Link href={objectHref(libraryNotePath("/opening/library", documentId))} className={secondaryButtonClass}>打开笔记</Link> : status === "unknown" || status === "unavailable" ? <Link href={objectHref("/opening/library?tab=notes")} className={secondaryButtonClass}>检查笔记列表</Link> : null}
   </div>;
+}
+
+function VersionPager({ badge, onSelect, disabled }: { badge: MessageVersionBadge; onSelect: (groupId: string, index: number) => void; disabled: boolean }) {
+  return (
+    <span className="inline-flex items-center gap-0.5 rounded-pill border border-line bg-surface px-1 py-0.5 text-cap tabular-nums text-text-2" role="group" aria-label={badge.kind === "user" ? "提问版本切换" : "回答版本切换"}>
+      <button
+        type="button"
+        aria-label="上一版"
+        disabled={disabled || badge.index <= 0}
+        onClick={() => onSelect(badge.groupId, badge.index - 1)}
+        className="grid size-6 place-items-center rounded-full hover:bg-surface-2 disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+      >
+        <ChevronLeft size={12} aria-hidden="true" />
+      </button>
+      <span className="px-1">{badge.index + 1}/{badge.total}</span>
+      <button
+        type="button"
+        aria-label="下一版"
+        disabled={disabled || badge.index >= badge.total - 1}
+        onClick={() => onSelect(badge.groupId, badge.index + 1)}
+        className="grid size-6 place-items-center rounded-full hover:bg-surface-2 disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+      >
+        <ChevronRight size={12} aria-hidden="true" />
+      </button>
+    </span>
+  );
+}
+
+function UserMessageEditor({
+  initialText,
+  disabled,
+  onCancel,
+  onSubmit,
+}: {
+  initialText: string;
+  disabled: boolean;
+  onCancel: () => void;
+  onSubmit: (nextText: string) => Promise<{ accepted: boolean; error?: string }>;
+}) {
+  const parsed = useMemo(() => readStudyDraft(initialText), [initialText]);
+  const [question, setQuestion] = useState(parsed.question);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit() {
+    const trimmed = question.trim();
+    if (!trimmed || saving || disabled) return;
+    setSaving(true);
+    setError("");
+    try {
+      const nextText = parsed.material ? studyDraft(parsed.material, trimmed) : trimmed;
+      const result = await onSubmit(nextText);
+      if (!result.accepted) {
+        setError(result.error || "未能重发，已保留你的修改。");
+      }
+    } catch {
+      setError("未能重发，已保留你的修改。");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="space-y-2" data-user-message-editor="true">
+      {parsed.material ? (
+        <p className="line-clamp-3 whitespace-pre-wrap rounded-lg border border-line/70 bg-surface px-2.5 py-1.5 text-xs leading-5 text-text-2">
+          {parsed.material}
+        </p>
+      ) : null}
+      <textarea
+        aria-label="编辑这条提问"
+        value={question}
+        disabled={saving || disabled}
+        onChange={event => { setQuestion(event.target.value); if (error) setError(""); }}
+        onKeyDown={event => {
+          if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            onCancel();
+          }
+        }}
+        rows={3}
+        className="min-h-20 w-full resize-y rounded-xl border border-line-strong bg-surface px-3 py-2 text-sm leading-6 text-text outline-none focus-visible:border-studio-pine focus-visible:ring-2 focus-visible:ring-studio-pine-soft disabled:opacity-60"
+      />
+      {error ? <p role="alert" className="text-xs leading-5 text-danger">{error}</p> : null}
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <button type="button" className={secondaryButtonClass} disabled={saving} onClick={onCancel}>
+          取消
+        </button>
+        <button
+          type="button"
+          disabled={saving || disabled || !question.trim()}
+          onClick={() => void submit()}
+          className="inline-flex min-h-8 items-center rounded-pill bg-studio-pine px-3 text-xs font-medium text-studio-on-pine transition-opacity hover:opacity-90 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring"
+        >
+          {saving ? "发送中…" : "保存并重发"}
+        </button>
+      </div>
+    </div>
+  );
 }

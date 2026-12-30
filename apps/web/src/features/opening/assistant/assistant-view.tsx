@@ -1,5 +1,6 @@
 "use client";
 import { StudyNoteComposer } from "../learning-links/study-note-composer";
+import { safeRandomUUID } from "../../../lib/client-crypto";
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { terminalTurnStatusForJobError, type ConversationResume, type ConversationSummary, type LearningAttempt, type ComposerPurpose, type SourceRecord, type TutorMode, type TurnRecord } from "@aistudy/contracts";
@@ -7,6 +8,7 @@ import { OpeningApiError, createOpeningApi, type JobStatusResponse, type Opening
 import { Composer, readStudyDraft, studyDraft, logicalSendFingerprint, nextClientKey, assistantContextHint, buildComposerMentionOptions, type ComposerPrivacy, type ComposerSubmit, type ComposerSubmitResult } from "./composer";
 import { useOpeningCapabilities } from "../capabilities/capabilities-provider";
 import { CLARIFY_FOLLOW_UP, MessageList } from "./message-list";
+import { EMPTY_VERSION_STATE, reconcileVersionState, resolveVersionedMessages, selectMessageVersion, type MessageVersionState } from "./message-versions";
 import { ephemeralHistoryFromMessages, messagesWithStreamingReply, resolveChatMessages, type ChatMessageView } from "./message-model";
 import { queryEvidenceLinks } from "./query-evidence-links";
 import { SourcePageControls } from "./source-page-controls";
@@ -527,6 +529,8 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   const [modePrefill, setModePrefill] = useState<{ mode: TutorMode; nonce: number; fromSpeech?: boolean } | null>(null);
   const modePrefillNonceRef = useRef(0);
   const [unknownJob, setUnknownJob] = useState<JobStatusResponse | null>(null);
+  const [versionStateByKey, setVersionStateByKey] = useState<Record<string, MessageVersionState>>({});
+  const [showAllVersions, setShowAllVersions] = useState(false);
   const [recoveryNow, setRecoveryNow] = useState(Date.now);
   const [retryDraftVersion, setRetryDraftVersion] = useState(0);
   const draftId = useId();
@@ -1237,7 +1241,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     if (target?.assistantTurnId === queuedRetry) retryFailedTurnRef.current(target);
   }, [queuedRetry, pending, loading, deferredRefreshPending, recoveryRequired, recoveredTurns]);
 
-  async function handleSubmit(input: ComposerSubmit, options?: { preserveDraft: boolean; gradedAttempt?: boolean }): Promise<ComposerSubmitResult> {
+  async function handleSubmit(input: ComposerSubmit, options?: { preserveDraft: boolean; gradedAttempt?: boolean; skipAnalyzeShortcut?: boolean }): Promise<ComposerSubmitResult> {
     // Composer and reply actions share the same preflight/send boundary.
     if (submissionLock.current || pending || loading || deferredRefreshPendingRef.current || recoveryRequired || interactionDisabled) return { accepted: false };
     const token = Symbol("submission");
@@ -1250,7 +1254,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
     }
   }
 
-  async function submitRequest(input: ComposerSubmit, options?: { preserveDraft: boolean; gradedAttempt?: boolean }): Promise<ComposerSubmitResult> {
+  async function submitRequest(input: ComposerSubmit, options?: { preserveDraft: boolean; gradedAttempt?: boolean; skipAnalyzeShortcut?: boolean }): Promise<ComposerSubmitResult> {
     // Check the current clock at the actual send boundary, including background tabs.
     if (unknownTurnRecovery(unknownJob, Date.now())?.canRetry === false) return { accepted: false };
     if (lectureState) {
@@ -1302,6 +1306,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
 
     const questionText = input.text.trim();
     if (
+      !options?.skipAnalyzeShortcut &&
       agent &&
       privacy === "saved" &&
       onAgentAnalyzeSources &&
@@ -1577,6 +1582,100 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
   const gradedExplainBusy = useRef(false);
   const [gradedExplainSubmitted, setGradedExplainSubmitted] = useState(false);
   const gradedReceiptBlocksSend = Boolean(gradedExplanation.receipt && gradedExplanation.receipt.phase !== "ready");
+  const versionScopeKey = `${privacy}:${conversationId ?? "new"}`;
+  const activeVersionState = versionStateByKey[versionScopeKey] ?? EMPTY_VERSION_STATE;
+  useEffect(() => {
+    setVersionStateByKey(current => {
+      const prev = current[versionScopeKey];
+      if (!prev?.pending) return current;
+      const next = reconcileVersionState(prev, display.messages);
+      return next === prev ? current : { ...current, [versionScopeKey]: next };
+    });
+  }, [display.messages, versionScopeKey]);
+  const versionedDisplay = useMemo(
+    () => resolveVersionedMessages(display.messages, activeVersionState, showAllVersions),
+    [display.messages, activeVersionState, showAllVersions],
+  );
+  const handleSelectVersion = useCallback((groupId: string, nextIndex: number) => {
+    setVersionStateByKey(current => {
+      const prev = current[versionScopeKey] ?? EMPTY_VERSION_STATE;
+      const next = selectMessageVersion(prev, groupId, nextIndex);
+      return next === prev ? current : { ...current, [versionScopeKey]: next };
+    });
+  }, [versionScopeKey]);
+  function modeForResend(rawMode: TutorMode | undefined): TutorMode | undefined {
+    const practice = Boolean(learningAttempt || studyContext?.attemptId);
+    if (!rawMode) return practice ? "hint" : undefined;
+    if (practice && rawMode !== "hint" && rawMode !== "explain") return "hint";
+    return rawMode;
+  }
+  async function handleRegenerateMessage(assistantMessage: ChatMessageView): Promise<void> {
+    if (pending || loading || deferredRefreshPendingRef.current || recoveryRequired || interactionDisabled || waitingForUnknown || unknownJob || gradedReceiptBlocksSend) return;
+    if (assistantMessage.role !== "assistant" || assistantMessage.systemQuery) return;
+    const index = display.messages.findIndex(item => item.id === assistantMessage.id);
+    let pairedUser: ChatMessageView | undefined;
+    for (let i = index - 1; i >= 0; i -= 1) {
+      const candidate = display.messages[i]!;
+      if (candidate.role === "user") { pairedUser = candidate; break; }
+    }
+    if (!pairedUser || !pairedUser.text.trim()) return;
+    const knownIds = display.messages.map(item => item.id);
+    setVersionStateByKey(current => ({
+      ...current,
+      [versionScopeKey]: {
+        ...(current[versionScopeKey] ?? EMPTY_VERSION_STATE),
+        pending: { kind: "regenerate", sourceUserId: pairedUser.id, sourceAssistantId: assistantMessage.id, knownIds },
+      },
+    }));
+    const result = await handleSubmit({
+      text: pairedUser.text,
+      mode: modeForResend(pairedUser.mode ?? assistantMessage.mode),
+      purpose: "answer",
+      privacy,
+      clientKey: `regen-${safeRandomUUID()}`,
+    }, { preserveDraft: true, skipAnalyzeShortcut: true });
+    if (!result.accepted) {
+      setVersionStateByKey(current => {
+        const prev = current[versionScopeKey];
+        return prev?.pending ? { ...current, [versionScopeKey]: { ...prev, pending: null } } : current;
+      });
+    }
+  }
+  async function handleEditUserMessage(userMessage: ChatMessageView, nextText: string): Promise<{ accepted: boolean; error?: string }> {
+    if (pending || loading || deferredRefreshPendingRef.current || recoveryRequired || interactionDisabled || waitingForUnknown || unknownJob || gradedReceiptBlocksSend) {
+      return { accepted: false, error: "当前暂不可重发，已保留你的修改。" };
+    }
+    if (userMessage.role !== "user" || userMessage.systemQuery || !nextText.trim()) {
+      return { accepted: false, error: "请输入非空问题内容。" };
+    }
+    const index = display.messages.findIndex(item => item.id === userMessage.id);
+    const pairedAssistant = display.messages[index + 1]?.role === "assistant" && !display.messages[index + 1]?.systemQuery
+      ? display.messages[index + 1]
+      : undefined;
+    const knownIds = display.messages.map(item => item.id);
+    setVersionStateByKey(current => ({
+      ...current,
+      [versionScopeKey]: {
+        ...(current[versionScopeKey] ?? EMPTY_VERSION_STATE),
+        pending: { kind: "edit", sourceUserId: userMessage.id, sourceAssistantId: pairedAssistant?.id, knownIds },
+      },
+    }));
+    const result = await handleSubmit({
+      text: nextText,
+      mode: modeForResend(userMessage.mode),
+      purpose: "answer",
+      privacy,
+      clientKey: `edit-${safeRandomUUID()}`,
+    }, { preserveDraft: true, skipAnalyzeShortcut: true });
+    if (!result.accepted) {
+      setVersionStateByKey(current => {
+        const prev = current[versionScopeKey];
+        return prev?.pending ? { ...current, [versionScopeKey]: { ...prev, pending: null } } : current;
+      });
+      return { accepted: false, error: "未能重发，已保留你的修改。" };
+    }
+    return { accepted: true };
+  }
   async function explainGradedAttempt() {
     if (!gradedExplanation.available || pending || loading || recoveryRequired || interactionDisabled
       || waitingForUnknown || unknownJob || gradedReceiptBlocksSend || gradedExplainBusy.current || gradedExplainSubmitted || submissionLock.current) return;
@@ -1826,7 +1925,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
         <p className="font-medium">临时对话从这里开始</p><p>本轮不接续已保存历史；只使用本标签页的临时消息、当前输入和所选背景。刷新后不会恢复。</p>
         {savedDisplay.messages.length ? <details><summary className="cursor-pointer py-1">先前保存记录（不参与本轮）· {savedDisplay.messages.length} 条</summary><div className="flex h-48 min-h-0"><MessageList messages={savedDisplay.messages} currentVersions={currentVersions} sourceNames={sourceNames} compact /></div></details> : null}
       </div> : null}
-      {showWelcome ? <div className="mb-4 px-3 sm:px-4"><AgentGreeting /></div> : loading ? <div className="flex-1 p-5"><LoadingRows label="正在恢复学习上下文…" /></div> : recoveryRequired && !display.messages.length ? <p className="flex-1 px-5 py-6 text-sm text-text-2">学习上下文暂时无法恢复，请重新读取。</p> : <MessageList coveredReply={coveredReply} onUncover={() => setCoveredReply(null)} compact={inset} agent={agent} showExplanationControls={!agent || teachingOpen} objectHref={objectHref} studyMode={Boolean(learningAttempt || studyContext?.activityId)} queryAvailable={systemQueryAvailable} onStarter={prepareStarter} onAgentOpenReference={() => setContextOpen(true)} onAgentOpenImport={onAgentOpenImport} onAgentSwitchSuper={onAgentSwitchSuper} disabled={composerBusy || waitingForUnknown} retryTurnId={retryTarget?.assistantTurnId ?? null} onRetry={() => retryFailedTurn()} pendingLabel={waitPhase === "normal" ? undefined : TURN_WAIT_COPY.slow} messages={display.messages} historyTruncated={display.historyTruncated} currentVersions={currentVersions} sourceNames={sourceNames} onPrompt={setPrompt} onReplyMode={prepareReplyMode} onQuickReply={prepareReplyMode} onSaveSnippet={saveSnippet} directSaveApi={embedded && studyContext ? api : undefined} onCreateCard={createCard} activeLectureMessageId={lectureState?.messageId ?? null} activeLectureStep={lectureState?.step ?? 0} lecturePlaying={lectureState?.playing ?? false} onStartLecture={(messageId, stepIndex = 0) => { setPausedLecture(null); setLectureState({ messageId, step: stepIndex, playing: true }); }} onLectureStepChange={stepIndex => setLectureState(current => current ? { ...current, step: stepIndex } : null)} onLecturePlayingChange={playing => setLectureState(current => current ? { ...current, playing } : null)} onExitLecture={() => setLectureState(null)} onLectureInterrupt={handleLectureInterrupt} onDrillTerm={openDrillForTerm} activeDrillTerm={currentDrillTerm?.term ?? null} activeDrillMessageId={currentDrillTerm?.sourceMessageId ?? null} onOpenMindMap={() => setMindMapOpen(true)} scrollToMessageId={scrollToMessageId} onScrolledToMessage={() => setScrollToMessageId(null)} />}
+      {showWelcome ? <div className="mb-4 px-3 sm:px-4"><AgentGreeting /></div> : loading ? <div className="flex-1 p-5"><LoadingRows label="正在恢复学习上下文…" /></div> : recoveryRequired && !display.messages.length ? <p className="flex-1 px-5 py-6 text-sm text-text-2">学习上下文暂时无法恢复，请重新读取。</p> : <MessageList coveredReply={coveredReply} onUncover={() => setCoveredReply(null)} compact={inset} agent={agent} showExplanationControls={!agent || teachingOpen} objectHref={objectHref} studyMode={Boolean(learningAttempt || studyContext?.activityId)} queryAvailable={systemQueryAvailable} onStarter={prepareStarter} onAgentOpenReference={() => setContextOpen(true)} onAgentOpenImport={onAgentOpenImport} onAgentSwitchSuper={onAgentSwitchSuper} disabled={composerBusy || waitingForUnknown} retryTurnId={retryTarget?.assistantTurnId ?? null} onRetry={() => retryFailedTurn()} versionBadges={versionedDisplay.badges} hiddenVersionCount={versionedDisplay.hiddenCount} showAllVersions={showAllVersions} onToggleShowAllVersions={() => setShowAllVersions(value => !value)} onSelectVersion={handleSelectVersion} onRegenerate={!gradedReceiptBlocksSend && !unknownJob ? message => void handleRegenerateMessage(message) : undefined} onEditUserMessage={!gradedReceiptBlocksSend && !unknownJob ? handleEditUserMessage : undefined} pendingLabel={waitPhase === "normal" ? undefined : TURN_WAIT_COPY.slow} messages={versionedDisplay.visibleMessages} historyTruncated={display.historyTruncated} currentVersions={currentVersions} sourceNames={sourceNames} onPrompt={setPrompt} onReplyMode={prepareReplyMode} onQuickReply={prepareReplyMode} onSaveSnippet={saveSnippet} directSaveApi={embedded && studyContext ? api : undefined} onCreateCard={createCard} activeLectureMessageId={lectureState?.messageId ?? null} activeLectureStep={lectureState?.step ?? 0} lecturePlaying={lectureState?.playing ?? false} onStartLecture={(messageId, stepIndex = 0) => { setPausedLecture(null); setLectureState({ messageId, step: stepIndex, playing: true }); }} onLectureStepChange={stepIndex => setLectureState(current => current ? { ...current, step: stepIndex } : null)} onLecturePlayingChange={playing => setLectureState(current => current ? { ...current, playing } : null)} onExitLecture={() => setLectureState(null)} onLectureInterrupt={handleLectureInterrupt} onDrillTerm={openDrillForTerm} activeDrillTerm={currentDrillTerm?.term ?? null} activeDrillMessageId={currentDrillTerm?.sourceMessageId ?? null} onOpenMindMap={() => setMindMapOpen(true)} scrollToMessageId={scrollToMessageId} onScrolledToMessage={() => setScrollToMessageId(null)} />}
       {unknownJob && unknownRecovery ? <UnknownTurnNotice job={unknownJob} canRetry={unknownRecovery.canRetry} disabled={pending || loading || recoveryRequired || !retryQuestion} onRetry={prepareUnknownQuestion} /> : pending && !stoppingSaved ? (waitPhase === "stalled" ? <section aria-label="回答较慢" className="mx-5 mb-2 rounded-xl border border-warn/25 bg-warn-soft p-3 text-xs leading-6 text-warn">
         <p role="status">{privacy === "saved" && activeJobId ? TURN_WAIT_COPY.stalled : TURN_WAIT_COPY.stalledEphemeral}</p>
         <div className="mt-2 flex flex-wrap gap-2">
@@ -2003,6 +2102,7 @@ function AssistantWorkspace({ api: apiProp, initialConversationId = null, implic
           : undefined}
         onSelectMention={ordinaryQuestion && !studyContext?.sourceId ? id => { setSourceSelection("selected"); preserveEntrySelection.current = false; setSelectedSourceIds(current => addSelectedSourceIds(current, [id])); } : undefined}
         attachments={ordinaryQuestion && !agent ? <StartUploads api={api} sources={sources} courseId={boundCourseId} objectHref={objectHref} disabled={pending || loading || deferredRefreshPending || recoveryRequired || interactionDisabled} onBusyChange={setUploadPending} onUploaded={handleUploaded} /> : undefined}
+        upload={ordinaryQuestion && !learningAttempt ? contextUpload : undefined}
         defaultMode={studyContext?.attemptId || studyContext?.activityId ? "hint" : undefined} compact={inset} key={`${retryDraftVersion}:${supportPurpose}`} draftId={draftId} practiceMode={Boolean(learningAttempt || studyContext?.attemptId)} history={composerHistory} material={agent ? sheet.material : undefined} draft={sheet.question} modePrefill={modePrefill} purposePrefill={purposePrefill} onClearIntentOverride={() => { setModePrefill(null); setPurposePrefill(null); }} intent={{ sourceSelection: materialMode, sourceIds: requestSourceIds, currentPage: pageIntentValue(currentPage), chunkId: studyContext?.chunkId }} onContext={() => setContextOpen(true)} contextLabel={materialMode === "none" ? "不用资料 · 不自动补入课程材料" : materialMode === "auto" ? (boundCourseId ? "自动参考本课资料" : "未绑定课程 · 自由交流") : assistantContextHint(selectedSourceIds)} onDraftChange={text => setDraft(studyDraft(sheet.material, text))} pending={pending && !stoppingSaved} disabled={stoppingSaved || loading || deferredRefreshPending || recoveryRequired || waitingForUnknown || interactionDisabled} contextBlocked={Boolean(contextProblem || studyContextError || (!learningAttempt && aiBlocked))} queryAvailable={systemQueryAvailable} privacy={privacy} onPrivacyChange={learningAttempt || studyContext?.attemptId ? undefined : changePrivacy} onCancel={cancelCurrentTurn} onSubmit={handleSubmit} />
     </div>
     {(home || split) && !effectiveParked ? <StudyStage compact={home} material={sheet.material} original={sheet.material ? undefined : original}

@@ -7,8 +7,10 @@ import { isSystemQueryPurpose, type ComposerPurpose, type SourceRecord, type Que
 import { inferComposerIntent, requestsOneTutorQuestion } from "@aistudy/domain";
 import { secondaryButtonClass } from "../design/ui";
 import { useImeSafeComposition } from "../v3/input/keyboard-system";
+import { ComposerAttachments, extractClipboardFiles, useComposerAttachmentPreviews } from "./composer-attachments";
 import { isSourceSelectable } from "./source-page-controls";
 import { MAX_ASSISTANT_SOURCE_IDS } from "./course-source-selection";
+import type { UploadStripController } from "./upload-strip";
 
 const MODE_LABELS: Record<TutorMode, string> = { hint: "只给提示", explain: "展开讲解", listen: "听我讲一遍", think_together: "一起想一想" };
 const PURPOSE_LABELS: Partial<Record<ComposerPurpose, string>> = { teach: "带我学习", plan: "准备计划", query: "查学习记录", explain_state: "解释学习状态" };
@@ -77,7 +79,7 @@ export type ComposerSubmit = IntentOverride & { text: string; privacy: ComposerP
 export type ComposerSubmitResult = { accepted: boolean; retryNotSent?: true };
 type Props = {
   allowDiscussion?: boolean;
-  material?: string; questionMode?: boolean; attachments?: ReactNode; sendDisabled?: boolean; emptyText?: string;
+  material?: string; questionMode?: boolean; attachments?: ReactNode; upload?: UploadStripController; sendDisabled?: boolean; emptyText?: string;
   contextChips?: { id: string; label: string }[]; onRemoveContext?: (id: string) => void;
   /** Optional `@` quick-mention candidates (mounted into contextChips on select). */
   mentionOptions?: readonly ComposerMentionOption[]; onSelectMention?: (id: string) => void;
@@ -114,9 +116,11 @@ export function shouldSubmitShortcut(event: { key: string; ctrlKey: boolean; met
   return event.key === "Enter" && !event.isComposing && event.keyCode !== 229
     && (questionMode ? !event.shiftKey : event.ctrlKey || event.metaKey);
 }
-export function Composer({ material, compact = false, practiceMode = false, questionMode = false, attachments, sendDisabled, emptyText, contextChips = [], onRemoveContext, mentionOptions, onSelectMention, defaultMode, disabled, pending, privacy = "saved", onPrivacyChange,
+export function Composer({ material, compact = false, practiceMode = false, questionMode = false, attachments, upload, sendDisabled, emptyText, contextChips = [], onRemoveContext, mentionOptions, onSelectMention, defaultMode, disabled, pending, privacy = "saved", onPrivacyChange,
   onCancel, onContext, contextLabel, draft, draftId, intent, modePrefill = null, purposePrefill = null, onClearIntentOverride, onDraftChange, onSubmit, queryAvailable = false, contextBlocked = false, history, allowDiscussion }: Props) {
   const [override, setOverride] = useState<IntentOverride>({});
+  const [dragging, setDragging] = useState(false);
+  const { uploadFiles, getPreviewUrl } = useComposerAttachmentPreviews(upload);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const mentionMenuRef = useRef<HTMLDivElement>(null);
   const mentionMenuId = useId();
@@ -228,10 +232,39 @@ export function Composer({ material, compact = false, practiceMode = false, ques
       {!discussion && (override.mode || override.purpose) ? <span className="inline-flex min-h-7 items-center gap-1 rounded-pill border border-line bg-surface-2 pl-2.5 text-text-2"><span>{overrideLabel}</span><button type="button" className="inline-flex size-7 items-center justify-center rounded-full hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50" disabled={blocked} onClick={clearOverride} aria-label="撤回本轮选择，恢复自动判断" title="撤回本轮选择"><X size={12} aria-hidden /></button></span> : null}
       {discussion ? <p role="status" className="w-full px-2 text-xs leading-5 text-text-2">{querySystem ? "查学习记录前，请先关闭讨论。" : singleQuestion ? "本轮只问一句，不展开讨论。删去这条要求可恢复讨论。" : "本次会把问题和上下文交给「共同思考」的主模型和备用模型。每轮单独计入用量。"}</p> : null}
     </div>
-    <div className="relative overflow-hidden rounded-[21px] border border-line bg-surface shadow-float transition-[border-color,box-shadow] duration-150 ease-out-strong focus-within:border-studio-pine focus-within:ring-2 focus-within:ring-studio-pine-soft motion-reduce:transition-none">
+    <div
+      data-dragging={dragging ? "true" : undefined}
+      onDragOver={event => {
+        if (!upload || blocked || upload.busy) return;
+        const hasFiles = Array.from(event.dataTransfer?.types ?? []).includes("Files") || (event.dataTransfer?.files?.length ?? 0) > 0;
+        if (!hasFiles) return;
+        event.preventDefault();
+        setDragging(true);
+      }}
+      onDragLeave={event => {
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragging(false);
+      }}
+      onDrop={event => {
+        if (!upload) return;
+        const files = extractClipboardFiles(event.dataTransfer);
+        if (!files.length) return;
+        event.preventDefault();
+        setDragging(false);
+        if (blocked || upload.busy) return;
+        uploadFiles(files);
+      }}
+      className="relative overflow-hidden rounded-[21px] border border-line bg-surface shadow-float transition-[border-color,box-shadow] duration-150 ease-out-strong focus-within:border-studio-pine focus-within:ring-2 focus-within:ring-studio-pine-soft data-[dragging=true]:border-studio-pine data-[dragging=true]:ring-2 data-[dragging=true]:ring-studio-pine-soft motion-reduce:transition-none"
+    >
       <ComposerLoader active={Boolean(pending)} />
       <textarea id={draftId} ref={textareaRef} className={`max-h-40 ${compact ? "min-h-14" : "min-h-18"} w-full resize-y border-0 bg-transparent px-3.5 pb-1.5 pt-3 text-base leading-6 text-text outline-none placeholder:text-text-3 disabled:opacity-60 md:text-sm`}
         value={draft} disabled={blocked} onChange={(event) => onDraftChange(event.target.value)}
+        onPaste={event => {
+          if (!upload || blocked || upload.busy) return;
+          const files = extractClipboardFiles(event.clipboardData);
+          if (!files.length) return;
+          event.preventDefault();
+          uploadFiles(files);
+        }}
         onCompositionStart={() => { composing.current = true; imeStart(); }} onCompositionEnd={() => { composing.current = false; imeEnd(); }}
         onKeyDown={(event) => {
           // `@` 浮层优先吃掉方向键/Enter/Esc；中文输入法合成中（含 Safari 100ms 竞态窗）一律交回 IME。
@@ -249,6 +282,7 @@ export function Composer({ material, compact = false, practiceMode = false, ques
           if (shouldSubmitShortcut({ key: event.key, ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey, keyCode: event.keyCode, isComposing: imeBusy }, questionMode)) { event.preventDefault(); form.current?.requestSubmit(); }
         }}
         placeholder={material?.trim() ? materialPrompt : material !== undefined ? (canMention ? "说说你卡在哪一步，或输入 @ 选择资料" : "说说你卡在哪一步，或贴一道题…") : canMention ? "自由交流，或基于已选材料提问…（输入 @ 选材料）" : "自由交流，或基于已选材料提问…"} aria-label="消息输入" />
+      {upload ? <ComposerAttachments upload={upload} getPreviewUrl={getPreviewUrl} disabled={blocked} /> : null}
       {contextChips.length ? <ul aria-label="提问上下文" className="flex flex-wrap gap-1.5 px-3 pb-1.5">
         {contextChips.map(chip => <li key={chip.id} className="inline-flex min-h-7 max-w-full items-center gap-1 rounded-pill border border-line bg-surface-2 pl-2.5 text-xs text-text-2"><span className="break-words">{chip.label}</span>{onRemoveContext ? <button type="button" disabled={blocked} aria-label={`不使用 ${chip.label}`} className="grid size-7 shrink-0 place-items-center rounded-full hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" onClick={() => onRemoveContext(chip.id)}><X size={12} aria-hidden="true" /></button> : null}</li>)}
       </ul> : null}
