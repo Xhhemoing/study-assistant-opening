@@ -83,6 +83,21 @@ it("pastes and drops images via shared upload controller, renders thumbnails, re
   expect(dismiss).toHaveBeenCalledWith("u1");
 });
 
+it("removes a saved thumbnail from the next turn without deleting the library item", async () => {
+  const upload = makeUploadController({ items: [{ id: "u2", source: { id: "s2" } as import("@aistudy/contracts").SourceRecord,
+    file: { name: "saved.png", type: "image/png", bytes: new Uint8Array() }, state: "saved", progress: 100 }] });
+  const remove = vi.fn();
+  const render = (selected: boolean) => act(async () => root.render(<Composer draft="what" upload={upload}
+    contextChips={selected ? [{ id: "s2", label: "saved.png" }] : []} onRemoveContext={remove}
+    onDraftChange={() => undefined} onSubmit={vi.fn()} />));
+  await render(true);
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="移除附件 saved.png"]')!.click());
+  expect(remove).toHaveBeenCalledWith("s2");
+  expect(upload.dismiss).toHaveBeenCalledWith("u2");
+  await render(false);
+  expect(host.textContent).not.toContain("saved.png");
+});
+
 it("tracks real edit and regenerate versions without deleting history and supports version switching", () => {
   const base: ChatMessageView[] = [
     { id: "u1", role: "user", text: "什么是特征值？", citations: [], citationLabels: [], status: "complete" },

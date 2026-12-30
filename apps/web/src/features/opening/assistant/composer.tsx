@@ -121,6 +121,10 @@ export function Composer({ material, compact = false, practiceMode = false, ques
   const [override, setOverride] = useState<IntentOverride>({});
   const [dragging, setDragging] = useState(false);
   const { uploadFiles, getPreviewUrl } = useComposerAttachmentPreviews(upload);
+  const attachmentsForTurn = upload?.items.filter(item => item.state !== "saved" ||
+    (item.source && contextChips.some(chip => chip.id === item.source?.id)));
+  const otherChips = contextChips.filter(chip => !onRemoveContext ||
+    !attachmentsForTurn?.some(item => item.source?.id === chip.id));
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const mentionMenuRef = useRef<HTMLDivElement>(null);
   const mentionMenuId = useId();
@@ -282,9 +286,9 @@ export function Composer({ material, compact = false, practiceMode = false, ques
           if (shouldSubmitShortcut({ key: event.key, ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey, keyCode: event.keyCode, isComposing: imeBusy }, questionMode)) { event.preventDefault(); form.current?.requestSubmit(); }
         }}
         placeholder={material?.trim() ? materialPrompt : material !== undefined ? (canMention ? "说说你卡在哪一步，或输入 @ 选择资料" : "说说你卡在哪一步，或贴一道题…") : canMention ? "自由交流，或基于已选材料提问…（输入 @ 选材料）" : "自由交流，或基于已选材料提问…"} aria-label="消息输入" />
-      {upload ? <ComposerAttachments upload={upload} getPreviewUrl={getPreviewUrl} disabled={blocked} /> : null}
-      {contextChips.length ? <ul aria-label="提问上下文" className="flex flex-wrap gap-1.5 px-3 pb-1.5">
-        {contextChips.map(chip => <li key={chip.id} className="inline-flex min-h-7 max-w-full items-center gap-1 rounded-pill border border-line bg-surface-2 pl-2.5 text-xs text-text-2"><span className="break-words">{chip.label}</span>{onRemoveContext ? <button type="button" disabled={blocked} aria-label={`不使用 ${chip.label}`} className="grid size-7 shrink-0 place-items-center rounded-full hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" onClick={() => onRemoveContext(chip.id)}><X size={12} aria-hidden="true" /></button> : null}</li>)}
+      {upload ? <ComposerAttachments upload={upload} items={attachmentsForTurn ?? []} onRemoveContext={onRemoveContext} getPreviewUrl={getPreviewUrl} disabled={blocked} /> : null}
+      {otherChips.length ? <ul aria-label="提问上下文" className="flex flex-wrap gap-1.5 px-3 pb-1.5">
+        {otherChips.map(chip => <li key={chip.id} className="inline-flex min-h-7 max-w-full items-center gap-1 rounded-pill border border-line bg-surface-2 pl-2.5 text-xs text-text-2"><span className="break-words">{chip.label}</span>{onRemoveContext ? <button type="button" disabled={blocked} aria-label={`不使用 ${chip.label}`} className="grid size-7 shrink-0 place-items-center rounded-full hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring" onClick={() => onRemoveContext(chip.id)}><X size={12} aria-hidden="true" /></button> : null}</li>)}
       </ul> : null}
       <div aria-label="消息操作" className={`flex items-center justify-between gap-2 px-2.5 pb-2 pt-1 ${material === undefined ? "" : "[&_button]:min-h-11 [&_button]:min-w-11"}`}>
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">

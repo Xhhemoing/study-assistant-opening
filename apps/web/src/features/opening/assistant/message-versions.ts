@@ -41,7 +41,7 @@ export function reconcileVersionState(state: MessageVersionState, messages: read
   if (!pending) return state;
   const known = new Set(pending.knownIds);
   const newUser = !pending.linkedUserId ? messages.find(m => m.role === "user" && !known.has(m.id)) : undefined;
-  const newAssistant = !pending.linkedAssistantId ? messages.find(m => m.role === "assistant" && !known.has(m.id)) : undefined;
+  const newAssistant = !pending.linkedAssistantId ? messages.find(m => m.role === "assistant" && m.status !== "pending" && !known.has(m.id)) : undefined;
   if (!newUser && !newAssistant) return state;
 
   let groups = state.groups;

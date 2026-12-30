@@ -82,15 +82,16 @@ export function useComposerAttachmentPreviews(upload?: UploadStripController) {
   return { uploadFiles, getPreviewUrl: (id: string) => itemUrls.current.get(id) ?? null };
 }
 
-export function ComposerAttachments({ upload, getPreviewUrl, disabled = false }: {
+export function ComposerAttachments({ upload, items, onRemoveContext, getPreviewUrl, disabled = false }: {
+  items: UploadQueueItem[]; onRemoveContext?: (id: string) => void;
   upload: UploadStripController; getPreviewUrl: (id: string) => string | null; disabled?: boolean;
 }) {
-  if (!upload.items.length && !upload.notice) return null;
+  if (!items.length && !upload.notice) return null;
   return (
     <div className="space-y-1.5 px-3 pb-1.5" data-composer-attachments="true">
-      {upload.items.length ? (
+      {items.length ? (
         <ul aria-label="已添加附件" className="flex flex-wrap gap-2">
-          {upload.items.map(item => {
+          {items.map(item => {
             const thumbUrl = isImageMime(item.file.type) ? getPreviewUrl(item.id) : null;
             const failed = item.state === "failed";
             const busy = item.state === "idle" || item.state === "uploading";
@@ -108,7 +109,10 @@ export function ComposerAttachments({ upload, getPreviewUrl, disabled = false }:
                     <RotateCcw size={11} aria-hidden="true" />重试
                   </button>
                 ) : null}
-                <button type="button" disabled={disabled} aria-label={`${busy ? "取消上传" : "移除附件"} ${item.file.name}`} onClick={() => upload.dismiss(item.id)}
+                <button type="button" disabled={disabled || (item.state === "saved" && (!onRemoveContext || upload.busy))} aria-label={`${busy ? "取消上传" : "移除附件"} ${item.file.name}`} onClick={() => {
+                    if (item.state === "saved" && item.source) onRemoveContext?.(item.source.id);
+                    upload.dismiss(item.id);
+                  }}
                   className="grid size-7 shrink-0 place-items-center rounded-full text-text-3 hover:bg-surface hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring disabled:opacity-50">
                   <X size={12} aria-hidden="true" />
                 </button>
