@@ -6,6 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const push = vi.hoisted(() => vi.fn());
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
 vi.mock("./search-api", () => ({ createSearchApi: () => ({ search: vi.fn().mockResolvedValue([]) }) }));
+vi.mock("../super-agent/super-agent-workspace", () => ({
+  SuperAgentWorkspace: ({ taskDraft, initialCourseId }: { taskDraft: string; initialCourseId: string }) =>
+    <output data-course={initialCourseId}>{taskDraft}</output>,
+}));
 import { CommandPalette } from "./command-palette";
 
 let root: Root;
@@ -29,6 +33,20 @@ function key(patch: KeyboardEventInit) {
 }
 
 describe("global search navigation", () => {
+  it("keeps search local to the palette until the user explicitly opens a task draft", async () => {
+    await act(async () => root.render(<CommandPalette open onOpen={open} onClose={vi.fn()} taskContext={{ courseId: "course-a" }} />));
+    const field = host.querySelector("input")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, "整理公式");
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(host.querySelector("output")).toBeNull();
+    await act(async () => Array.from(host.querySelectorAll("button")).find(b => b.textContent?.includes("让 AI 做"))!.click());
+    expect(host.querySelector("output")?.textContent).toBe("整理公式");
+    expect(host.querySelector("output")?.dataset.course).toBe("course-a");
+    expect(push).not.toHaveBeenCalled();
+  });
+
   it("opens only the supported non-composing Cmd/Ctrl K shortcut", async () => {
     await act(async () => root.render(<CommandPalette open={false} onOpen={open} onClose={() => {}} />));
     expect(key({}).defaultPrevented).toBe(true);

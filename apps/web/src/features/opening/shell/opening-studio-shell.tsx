@@ -499,7 +499,10 @@ function OpeningStudioShellInner({
 
                 {paletteOpen ? (
                   <Suspense fallback={null}>
-                    <CommandPalette open={paletteOpen} onOpen={() => setPaletteOpen(true)} onClose={() => setPaletteOpen(false)} />
+                    <CommandPalette open={paletteOpen} key={sessionNamespace + pathname}
+                      taskContext={sessionNamespace && !study?.error && !study?.learningAttempt && !searchParams.has("retest") && pathname !== "/opening/agent" && pathname !== "/opening/practice"
+                        ? extractActiveOpeningContext(pathname, new URLSearchParams(searchParamsKey), studyReturnTo) : undefined}
+                      onOpen={() => setPaletteOpen(true)} onClose={() => setPaletteOpen(false)} />
                   </Suspense>
                 ) : null}
 

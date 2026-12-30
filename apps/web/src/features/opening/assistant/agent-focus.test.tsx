@@ -11,6 +11,7 @@ vi.mock("../client/api", async original => ({ ...await original<typeof import(".
 vi.mock("../client/learning-client", () => ({ createOpeningLearningClient: () => learning }));
 vi.mock("../teaching/learner-state-card", () => ({ LearnerStateCard: () => null }));
 vi.mock("../library/material-organization-client", () => ({ createMaterialOrganizationClient: () => ({ read: async () => ({ courses: [], memberships: [] }) }) }));
+import { HandoutQuestion } from "../practice/math1/handout-question";
 import { AssistantView } from "./assistant-view";
 import { useActiveStudy, useStudyAssistantContext, type CurrentStudyContext } from "./current-study-context";
 import { assistantEntry } from "./assistant-entry";
@@ -52,6 +53,34 @@ function apiFor(rows: AssistantProposalRecord[] = []) {
   ownedApi.value = api;
   return { api, state };
 }
+it("takes one selected line into the real handout composer and keeps the next item separate", async () => {
+  const { api } = apiFor();
+  const assisted = vi.fn();
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => { callback(0); return 1; });
+  const show = (id: string) => act(async () => root.render(<article key={id}>
+    <details open><textarea data-handout-reasoning defaultValue={"a line\nmy second line"} /></details>
+    <HandoutQuestion disabled={false} onHelp={assisted} packId="pack" itemId={id} label={id} prompt={"problem " + id}
+      answer="A" reasoning={"a line\nmy second line"} en={false} />
+  </article>));
+  const choose = (label: string) => act(async () => Array.from(host.querySelectorAll("button")).find(b => b.textContent === label)!.click());
+  const input = () => host.querySelector<HTMLTextAreaElement>('textarea[aria-label="消息输入"]')!;
+  await show("Q1");
+  host.querySelector("textarea")!.setSelectionRange(7, 21);
+  await choose("问 AI · 只看这一步");
+  expect(input().value).toContain("my second line");
+  expect(input().value).not.toContain("a line");
+  expect(host.querySelector('button[aria-label="提示下一步"]')?.getAttribute("aria-pressed")).toBe("true");
+  expect(assisted).toHaveBeenCalledOnce();
+  expect(host.querySelector('button[aria-label="打开全屏画布"]')).toBeTruthy();
+  await choose("收起助手，继续写");
+  await show("Q2");
+  await choose("完整推导");
+  expect(input().value).toContain("problem Q2");
+  expect(input().value).not.toContain("problem Q1");
+  expect(host.querySelector('button[aria-label="展开讲解"]')?.getAttribute("aria-pressed")).toBe("true");
+  expect(api.createConversation).not.toHaveBeenCalled();
+});
+
 it("offers the same guidance, voice and canvas in a lesson, keeping the draft unsent", async () => {
   const { api } = apiFor();
   await act(async () => root.render(<AssistantView api={api} embedded startFresh studyContext={{ courseId: conversation,

@@ -112,6 +112,7 @@ export type AutoAnalyzeRequest = {
 export type SuperAgentWorkspaceProps = {
   api?: SuperAgentApi;
   initialRunId?: string | null;
+  taskDraft?: string;
   initialCourseId?: string | null;
   initialSourceId?: string;
   initialAutoAnalyze?: AutoAnalyzeRequest | null;
@@ -123,6 +124,7 @@ export type SuperAgentWorkspaceProps = {
 export function SuperAgentWorkspace({
   api: apiProp,
   initialRunId = null,
+  taskDraft,
   initialCourseId = null,
   initialSourceId,
   initialAutoAnalyze = null,
@@ -134,7 +136,7 @@ export function SuperAgentWorkspace({
   const composerInputRef = useRef<HTMLTextAreaElement>(null);
 
   const [pref, setPref] = useLayoutPref();
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = useState(taskDraft ?? "");
   const [composerResetKey, setComposerResetKey] = useState(0);
   const [selectedContext, setSelectedContext] = useState<ContextChip[]>(() =>
     initialCourseId
@@ -182,7 +184,7 @@ export function SuperAgentWorkspace({
   const confirmStartNew = useCallback(() => {
     if (isStartNewBlocked()) return false;
     if (!hasUnsavedWorkshopState) return true;
-    if (!window.confirm("开始新对话？当前未发送的多步任务草稿将被清空。")) return false;
+    if (!window.confirm("放弃当前还没发送的任务草稿？")) return false;
     setDraft("");
     setSelectedContext([]);
     setComposerResetKey(value => value + 1);
@@ -394,7 +396,7 @@ export function SuperAgentWorkspace({
             setInitialRunUnavailable(true);
           }
         });
-    } else if (!autoAnalyzeKey) {
+    } else if (!autoAnalyzeKey && taskDraft === undefined) {
       void api.listRuns(5, controller.signal).then(runs => {
         if (controller.signal.aborted || restoreCancelledRef.current || runs.length === 0) return;
         if (runGuardRef.current.session !== restoreSession) return;
@@ -412,7 +414,7 @@ export function SuperAgentWorkspace({
     }
 
     return () => controller.abort();
-  }, [api, applyGuardedDetail, autoAnalyzeKey, initialRunId]);
+  }, [api, applyGuardedDetail, autoAnalyzeKey, initialRunId, taskDraft]);
 
   useEffect(() => {
     autoAnalyzeMountedRef.current = true;
