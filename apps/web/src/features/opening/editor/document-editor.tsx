@@ -3,9 +3,21 @@
 import { zh } from "@blocknote/core/locales";
 import type { WritingWorkspaceResponse } from "@aistudy/contracts";
 import { BlockNoteViewRaw, useCreateBlockNote } from "@blocknote/react";
-import { ArrowLeft, Check, Clock3, GitBranch, PanelRight, Redo2, Save, Undo2 } from "lucide-react";
+import { ArrowLeft, BookOpen, Check, Clock3, GitBranch, PanelRight, Redo2, Save, Undo2 } from "lucide-react";
 import { TransitionLink as Link } from "../v3/motion/view-transition";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { getVerifiedSessionNamespace } from "../../auth/session-identity";
+import { createAutosaveController, type AutosaveController, type AutosaveOutcome } from "./autosave-controller";
+import { CourseNotesPanel } from "./course-notes-panel";
+import { EditorTools } from "./editor-tools";
+import { SnippetInsertPanel } from "./snippet-insert-panel";
+import {
+  clearInsertSnippetQueryParam,
+  loadPendingSnippet,
+  planSnippetInsertion,
+  removeInsertSnippet,
+  type PendingSnippetLoad,
+} from "./snippet-insert";
 import { createEditorApi, EditorApiError, type EditorDocument } from "./editor-api";
 import { BacklinksPanel } from "./backlinks-panel";
 import { DEFAULT_LIBRARY_BASE_PATH, libraryNotePath, type LibraryBasePath } from "./library-paths";
@@ -23,6 +35,7 @@ import {
   type DraftConflict,
 } from "./document-editor-model";
 import {
+  createBlockId,
   createLocalDraftStorageKey,
   draftBlocksToEditorBlocks,
   editorBlocksToDraftBlocks,
@@ -81,9 +94,17 @@ export function DocumentEditor({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [propertiesOpen, setPropertiesOpen] = useState(false);
   const [writingOpen, setWritingOpen] = useState(false);
+  const [courseNotesOpen, setCourseNotesOpen] = useState(false);
   const [writingResponse, setWritingResponse] = useState<WritingWorkspaceResponse | null>(null);
   const [notice, setNotice] = useState("");
+  const [pendingSnippet, setPendingSnippet] = useState<PendingSnippetLoad>({ status: "none" });
+  const [snippetBusy, setSnippetBusy] = useState(false);
+  const [snippetError, setSnippetError] = useState("");
+  const snippetInsertedRef = useRef(false);
+  const editorContainerRef = useRef<HTMLElement | null>(null);
+  const autosaveRef = useRef<AutosaveController | null>(null);
   const draftRef = useRef<LocalNoteDraft | null>(null);
+  const dirtyRef = useRef(false);
   const editVersionRef = useRef(0);
   const linkIndexQueueRef = useRef(Promise.resolve());
   const [conflict, setConflict] = useState<DraftConflict["reason"] | null>(null);
@@ -94,18 +115,44 @@ export function DocumentEditor({
   const [savedAsNewHref, setSavedAsNewHref] = useState<string | null>(null);
   const [relationNote, setRelationNote] = useState<string | null>(null);
   const saveInFlight = useRef(false);
-  const saveShortcut = useRef(saveDocument);
+  const saveShortcut = useRef<() => Promise<AutosaveOutcome>>(async () => ({ kind: "skipped" }));
   saveShortcut.current = saveDocument;
+
+  useEffect(() => {
+    const controller = createAutosaveController({
+      debounceMs: 1200,
+      runSave: () => saveShortcut.current(),
+    });
+    autosaveRef.current = controller;
+    return () => {
+      controller.dispose();
+      autosaveRef.current = null;
+    };
+  }, [documentId]);
 
   useEffect(() => {
     const handleSave = (event: KeyboardEvent) => {
       if (event.isComposing || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "s" || window.document.querySelector('dialog[open],[role="dialog"][data-state="open"]')) return;
       event.preventDefault();
-      void saveShortcut.current();
+      if (autosaveRef.current) {
+        void autosaveRef.current.flush();
+      } else {
+        void saveShortcut.current();
+      }
     };
     window.addEventListener("keydown", handleSave);
     return () => window.removeEventListener("keydown", handleSave);
   }, []);
+
+  useEffect(() => {
+    if (!document || snippetInsertedRef.current) return;
+    setPendingSnippet(loadPendingSnippet({
+      search: window.location.search,
+      documentId,
+      currentNamespace: getVerifiedSessionNamespace(),
+    }));
+    setSnippetError("");
+  }, [document, documentId, reloadToken]);
 
   function enterConflict(reason: DraftConflict["reason"] | null) {
     conflictRef.current = reason;
@@ -113,6 +160,7 @@ export function DocumentEditor({
     setDiff(null);
     setConfirmingDiscard(false);
     if (reason) {
+      autosaveRef.current?.cancel();
       setSavedAsNewHref(null);
       setRelationNote(null);
     }
@@ -127,6 +175,7 @@ export function DocumentEditor({
         // Chosen by base revision, never by clock (G1).
         const plan = planDraftRestore(nextDocument, loadLocalDraft(documentId));
         draftRef.current = plan.draft;
+        dirtyRef.current = plan.state === "unsaved";
         editVersionRef.current += 1;
         enterConflict(plan.conflict?.reason ?? null);
         setDocument(nextDocument);
@@ -178,26 +227,143 @@ export function DocumentEditor({
     [draft?.draftId, reloadToken],
   );
 
-  function updateSafetyCopy(nextDraft: LocalNoteDraft) {
+  function updateSafetyCopy(nextDraft: LocalNoteDraft): boolean {
     draftRef.current = nextDraft;
     editVersionRef.current += 1;
     setDraft(nextDraft);
     setNotice("");
+    const persisted = saveLocalDraft(documentId, nextDraft);
     // While in conflict the copy keeps its old base; edits are kept, saving stays blocked.
-    setSaveState(saveLocalDraft(documentId, nextDraft) ? (conflictRef.current ? "conflict" : "unsaved") : "error");
+    if (!persisted) {
+      dirtyRef.current = true;
+      autosaveRef.current?.cancel();
+      setSaveState("error");
+      return false;
+    }
+    if (conflictRef.current) {
+      dirtyRef.current = true;
+      setSaveState("conflict");
+      return true;
+    }
+    dirtyRef.current = true;
+    setSaveState("unsaved");
+    autosaveRef.current?.schedule();
+    return true;
   }
 
-  function updateBlocks(nextBlocks: unknown[]) {
-    if (!draft) return;
-    updateSafetyCopy({
-      ...draft,
+  function updateBlocks(nextBlocks: unknown[]): boolean {
+    const base = draftRef.current ?? draft;
+    if (!base) return false;
+    return updateSafetyCopy({
+      ...base,
       blocks: editorBlocksToDraftBlocks(nextBlocks),
       updatedAt: new Date().toISOString(),
     });
   }
 
-  async function saveDocument() {
-    if (!document || !draft || saveState === "saved" || saveState === "saving" || saveInFlight.current || conflictRef.current) return;
+  function getActiveBlockId(): string | null {
+    try {
+      return editor.getTextCursorPosition().block?.id ?? editor.document[editor.document.length - 1]?.id ?? null;
+    } catch {
+      return editor.document[editor.document.length - 1]?.id ?? null;
+    }
+  }
+
+  function insertSnippetAtBlock(input: { targetBlockId: string; text: string }) {
+    if (pendingSnippet.status !== "ready" || snippetBusy || snippetInsertedRef.current) return;
+    const base = draftRef.current ?? draft;
+    if (!base) {
+      setSnippetError("编辑器尚未就绪");
+      return;
+    }
+    setSnippetBusy(true);
+    setSnippetError("");
+    try {
+      const liveBlocks = editorBlocksToDraftBlocks(editor.document);
+      const newBlockId = createBlockId();
+      const plan = planSnippetInsertion(liveBlocks, input.targetBlockId || null, input.text, newBlockId);
+      const newBlock = { id: newBlockId, type: "paragraph" as const, content: input.text };
+      if (plan.anchorBlockId) {
+        editor.insertBlocks([newBlock], plan.anchorBlockId, "after");
+      } else {
+        editor.insertBlocks([newBlock], editor.document[0]?.id ?? newBlockId, "after");
+      }
+      const nextBlocks = editorBlocksToDraftBlocks(editor.document);
+      if (!nextBlocks.some((block) => block.id === newBlockId)) {
+        setSnippetError("选段未能写入当前段落，请重试");
+        return;
+      }
+      const savedLocally = updateSafetyCopy({
+        ...base,
+        blocks: nextBlocks,
+        updatedAt: new Date().toISOString(),
+      });
+      if (!savedLocally) {
+        setSnippetError("本地副本保存失败，未清除待插入选段");
+        return;
+      }
+      snippetInsertedRef.current = true;
+      removeInsertSnippet(pendingSnippet.storageKey);
+      window.history.replaceState(window.history.state, "", clearInsertSnippetQueryParam(window.location.href));
+      setPendingSnippet({ status: "none" });
+      setNotice("已将外部选段插入当前草稿");
+    } catch {
+      setSnippetError("插入外部选段失败，请重试");
+    } finally {
+      setSnippetBusy(false);
+    }
+  }
+
+  function cancelPendingSnippet() {
+    if (pendingSnippet.status === "ready") {
+      removeInsertSnippet(pendingSnippet.storageKey);
+    }
+    window.history.replaceState(window.history.state, "", clearInsertSnippetQueryParam(window.location.href));
+    setPendingSnippet({ status: "none" });
+    setSnippetError("");
+  }
+
+  function insertToolBlock(kind: "quote" | "codeBlock" | "checkListItem" | "latex", tex?: string) {
+    const anchor = getActiveBlockId();
+    if (!anchor) return;
+    const block = kind === "latex"
+      ? { type: "codeBlock" as const, props: { language: "latex" }, content: tex ?? "" }
+      : kind === "codeBlock"
+        ? { type: "codeBlock" as const, props: { language: "text" }, content: "" }
+        : kind === "checkListItem"
+          ? { type: "checkListItem" as const, props: { checked: false }, content: "" }
+          : { type: "quote" as const, content: tex ?? "" };
+    editor.insertBlocks([block], anchor, "after");
+    updateBlocks(editor.document);
+  }
+
+  function insertInlineFormula(formula: string) {
+    try {
+      editor.insertInlineContent(formula);
+      updateBlocks(editor.document);
+    } catch {
+      insertToolBlock("latex", formula.replace(/^\$+|\$+$/g, ""));
+    }
+  }
+
+  function wrapSelectionAsFormula(selected: string) {
+    const cleaned = selected.trim();
+    if (!cleaned) return;
+    insertInlineFormula(`$${cleaned}$`);
+  }
+
+  function toggleBoldSelection() {
+    try {
+      editor.toggleStyles({ bold: true });
+      updateBlocks(editor.document);
+    } catch {
+      // Ignore if selection is no longer editable.
+    }
+  }
+
+  async function saveDocument(): Promise<AutosaveOutcome> {
+    const current = draftRef.current ?? draft;
+    if (!document || !current || saveInFlight.current || conflictRef.current || !dirtyRef.current) return { kind: "skipped" };
     saveInFlight.current = true;
     const requestVersion = editVersionRef.current;
     setSaveState("saving");
@@ -205,33 +371,38 @@ export function DocumentEditor({
     try {
       // expected = the draft's base revision, not the latest server revision (G1).
       const saved = await api.saveDocument(documentId, buildSavePayload({
-        ...draft,
+        ...current,
         blocks: editorBlocksToDraftBlocks(editor.document),
       }));
-      const currentDraft = draftRef.current ?? draft;
-      if (!currentDraft) return;
+      const latestDraft = draftRef.current ?? current;
       const result = resolveEditorSaveResult(
         saved,
-        currentDraft,
+        latestDraft,
         requestVersion,
         editVersionRef.current,
       );
       draftRef.current = result.draft;
+      dirtyRef.current = result.hasUnsavedChanges;
       setDocument(saved);
       setDraft(result.draft);
-      setSaveState(saveLocalDraft(documentId, result.draft)
+      const persisted = saveLocalDraft(documentId, result.draft);
+      setSaveState(persisted
         ? result.hasUnsavedChanges ? "unsaved" : "saved"
         : "error");
-      if (!result.hasUnsavedChanges) {
+      if (!result.hasUnsavedChanges && persisted) {
         queueLinkIndex(result.draft.blocks, editVersionRef.current);
       }
+      return persisted
+        ? { kind: "saved", hasUnsavedChanges: result.hasUnsavedChanges }
+        : { kind: "rejected" };
     } catch (error) {
       if (error instanceof EditorApiError && error.code === "CONFLICT") {
         enterConflict("server-conflict");
         setSaveState("conflict");
-      } else {
-        setSaveState("error");
+        return { kind: "conflict" };
       }
+      setSaveState("error");
+      return { kind: "rejected" };
     } finally {
       saveInFlight.current = false;
     }
@@ -258,6 +429,7 @@ export function DocumentEditor({
         editVersionRef.current,
       );
       draftRef.current = result.draft;
+      dirtyRef.current = result.hasUnsavedChanges;
       setDocument(saved);
       setDraft(result.draft);
       setSaveState(saveLocalDraft(documentId, result.draft)
@@ -337,6 +509,7 @@ export function DocumentEditor({
     if (resetCopyLink) setSavedAsNewHref(null);
     setDocument(null);
     setDraft(null);
+    dirtyRef.current = false;
     setNotice("");
     setSaveState("saving");
     setReloadToken((value) => value + 1);
@@ -378,18 +551,21 @@ export function DocumentEditor({
   return <div className="flex h-full min-h-0 flex-col bg-bg text-text">
     <header className="flex min-h-12 shrink-0 flex-wrap items-center gap-2 border-b border-line-hair bg-bg/88 px-4 py-2 backdrop-blur-md reduced-transparency:bg-bg reduced-transparency:backdrop-blur-none sm:px-6">
       <Link className={ui.quiet} href={basePath} aria-label="返回知识库"><ArrowLeft aria-hidden="true" size={14} /><span className="hidden sm:inline">知识库</span></Link>
-      <label className="min-w-28 flex-1"><span className="sr-only">笔记标题</span><input className={`${ui.input} border-transparent bg-transparent font-serif text-base font-semibold hover:bg-surface-2/60 focus-visible:bg-surface`} value={draft.title} onChange={(event) => updateSafetyCopy({ ...draft, title: event.target.value, updatedAt: new Date().toISOString() })} /></label>
+      <label className="min-w-28 flex-1"><span className="sr-only">笔记标题</span><input className={`${ui.input} border-transparent bg-transparent font-serif text-base font-semibold hover:bg-surface-2/60 focus-visible:bg-surface`} value={draft.title} onCompositionStart={() => autosaveRef.current?.setComposing(true)} onCompositionEnd={() => autosaveRef.current?.setComposing(false)} onChange={(event) => { const base = draftRef.current ?? draft; updateSafetyCopy({ ...base, title: event.target.value, updatedAt: new Date().toISOString() }); }} /></label>
       <span className="inline-flex items-center gap-1.5 text-xs tabular-nums text-text-3" role="status" aria-live="polite">{saveState === "saved" ? <Check aria-hidden="true" size={13} className="text-accent" /> : null}{notice || statusText}</span>
-      <div className="flex items-center gap-1"><button className={ui.icon} type="button" onClick={() => { editor.undo(); updateBlocks(editor.document); }} aria-label="撤销" title="撤销"><Undo2 aria-hidden="true" size={15} /></button><button className={ui.icon} type="button" onClick={() => { editor.redo(); updateBlocks(editor.document); }} aria-label="重做" title="重做"><Redo2 aria-hidden="true" size={15} /></button><button className={ui.icon} type="button" onClick={() => { setHistoryOpen(true); setPropertiesOpen(false); setWritingOpen(false); }} aria-label="打开版本历史" title="版本历史"><Clock3 aria-hidden="true" size={15} /></button><button className={`${ui.icon} ${writingOpen ? "bg-accent-soft text-accent" : ""}`} type="button" onClick={() => { setWritingOpen(!writingOpen); setPropertiesOpen(false); setHistoryOpen(false); }} aria-label="多稿写作与润色" aria-expanded={writingOpen} title="多稿写作"><GitBranch aria-hidden="true" size={15} /></button><button className={`${ui.icon} ${propertiesOpen ? "bg-accent-soft text-accent" : ""}`} type="button" onClick={() => { setPropertiesOpen(!propertiesOpen); setHistoryOpen(false); setWritingOpen(false); }} aria-label="笔记属性与关联" aria-expanded={propertiesOpen}><PanelRight aria-hidden="true" size={15} /></button></div>
-      <button className={ui.primary} title="保存 · Ctrl / ⌘ S" type="button" onClick={saveDocument} disabled={saveState === "saving" || conflict !== null}><Save aria-hidden="true" size={14} />保存</button>
+      <div className="flex items-center gap-1"><button className={ui.icon} type="button" onClick={() => { editor.undo(); updateBlocks(editor.document); }} aria-label="撤销" title="撤销"><Undo2 aria-hidden="true" size={15} /></button><button className={ui.icon} type="button" onClick={() => { editor.redo(); updateBlocks(editor.document); }} aria-label="重做" title="重做"><Redo2 aria-hidden="true" size={15} /></button><button className={`${ui.icon} ${courseNotesOpen ? "bg-accent-soft text-accent" : ""}`} type="button" onClick={() => { setCourseNotesOpen(!courseNotesOpen); setHistoryOpen(false); setPropertiesOpen(false); setWritingOpen(false); }} aria-label="同课笔记目录" aria-expanded={courseNotesOpen} title="同课笔记"><BookOpen aria-hidden="true" size={15} /></button><button className={ui.icon} type="button" onClick={() => { setHistoryOpen(true); setPropertiesOpen(false); setWritingOpen(false); setCourseNotesOpen(false); }} aria-label="打开版本历史" title="版本历史"><Clock3 aria-hidden="true" size={15} /></button><button className={`${ui.icon} ${writingOpen ? "bg-accent-soft text-accent" : ""}`} type="button" onClick={() => { setWritingOpen(!writingOpen); setPropertiesOpen(false); setHistoryOpen(false); setCourseNotesOpen(false); }} aria-label="多稿写作与润色" aria-expanded={writingOpen} title="多稿写作"><GitBranch aria-hidden="true" size={15} /></button><button className={`${ui.icon} ${propertiesOpen ? "bg-accent-soft text-accent" : ""}`} type="button" onClick={() => { setPropertiesOpen(!propertiesOpen); setHistoryOpen(false); setWritingOpen(false); setCourseNotesOpen(false); }} aria-label="笔记属性与关联" aria-expanded={propertiesOpen}><PanelRight aria-hidden="true" size={15} /></button></div>
+      <button className={ui.primary} title="保存 · Ctrl / ⌘ S" type="button" onClick={() => void (autosaveRef.current ? autosaveRef.current.flush() : saveDocument())} disabled={saveState === "saving" || conflict !== null}><Save aria-hidden="true" size={14} />保存</button>
     </header>
     <div className="flex min-h-0 flex-1">
       <div className="min-w-0 flex-1 overflow-y-auto"><div className="mx-auto max-w-[780px] px-4 py-6 sm:px-8"><div className="mb-4 flex flex-wrap items-center justify-between gap-2"><h1 className="text-xs font-medium tabular-nums text-text-3" title="本地保留安全副本；保存会创建服务器版本。">编辑笔记 · v{document.currentRevisionNumber}</h1><div className="flex items-center gap-3">{fullText ? <span className="text-xs tabular-nums text-text-3">{englishWords >= 10 ? `${englishWords} 词 · ${fullText.length} 字` : `${fullText.length} 字`}</span> : null}</div></div>
         {writingFocusRestore?.status === "block_missing" ? <p role="status" className="mb-4 rounded-xl border border-warn/30 bg-warn-soft px-3.5 py-2.5 text-xs leading-5 text-warn">{writingFocusRestore.message}</p> : null}
         {conflict ? <DraftConflictPanel reason={conflict} diff={diff} busy={conflictBusy} confirmingDiscard={confirmingDiscard} savedAsNewHref={savedAsNewHref} relationNote={relationNote} onViewDiff={() => void viewDiff()} onSaveAsNew={() => void saveAsNewNote()} onDiscard={requestDiscard} onCancelDiscard={() => setConfirmingDiscard(false)} /> : null}
         {!conflict && savedAsNewHref ? <p className="mb-4 text-xs text-text-2" role="status">本地修改已另存为新笔记：<Link className="underline" href={savedAsNewHref}>打开副本</Link>{relationNote ? `（${relationNote}）` : ""}</p> : null}
-        <section className="min-h-80 rounded-card border border-line bg-surface px-5 py-6 text-base leading-8 shadow-card sm:px-9 sm:py-8 [&_.bn-container]:bg-surface [&_.bn-container]:font-sans [&_.bn-editor]:min-h-80 [&_.bn-editor]:bg-surface [&_.bn-editor]:px-0 [&_.bn-editor]:text-[15px] [&_.bn-editor]:leading-8 [&_.bn-editor]:text-text" aria-label="笔记编辑器"><BlockNoteViewRaw editor={editor} theme={resolvedTheme} onChange={(nextEditor) => updateBlocks(nextEditor.document)} /></section>
+        <SnippetInsertPanel pending={pendingSnippet} blocks={writingBlocks} initialBlockId={getActiveBlockId() ?? writingBlocks[0]?.id ?? ""} busy={snippetBusy} error={snippetError} onInsert={insertSnippetAtBlock} onCancel={cancelPendingSnippet} />
+        <EditorTools containerRef={editorContainerRef} onInsertBlock={insertToolBlock} onInsertInlineFormula={insertInlineFormula} onWrapSelectionAsFormula={wrapSelectionAsFormula} onToggleBold={toggleBoldSelection} onQuoteSelection={(selected) => insertToolBlock("quote", selected)} />
+        <section ref={editorContainerRef} onCompositionStart={() => autosaveRef.current?.setComposing(true)} onCompositionEnd={() => autosaveRef.current?.setComposing(false)} className="min-h-80 rounded-card border border-line bg-surface px-5 py-6 text-base leading-8 shadow-card sm:px-9 sm:py-8 [&_.bn-container]:bg-surface [&_.bn-container]:font-sans [&_.bn-editor]:min-h-80 [&_.bn-editor]:bg-surface [&_.bn-editor]:px-0 [&_.bn-editor]:text-[15px] [&_.bn-editor]:leading-8 [&_.bn-editor]:text-text" aria-label="笔记编辑器"><BlockNoteViewRaw editor={editor} theme={resolvedTheme} onChange={(nextEditor) => updateBlocks(nextEditor.document)} /></section>
       </div></div>
+      <Inspector open={courseNotesOpen} onClose={() => setCourseNotesOpen(false)} title="同课笔记目录" id="document-course-notes"><CourseNotesPanel documentId={documentId} basePath={basePath} /></Inspector>
       <Inspector open={writingOpen} onClose={() => setWritingOpen(false)} title="多稿写作与润色" id="document-writing-variants"><WritingVariantsPanel documentId={documentId} currentRevisionNumber={document.currentRevisionNumber} blocks={writingBlocks} basePath={basePath} focusBlockId={focusBlockId ?? null} activityId={activityId ?? null} hasUnsavedEdits={saveState === "unsaved" || saveState === "saving" || conflict !== null} api={writingApi} initialResponse={writingResponse} onWorkspaceLoaded={setWritingResponse} onDocumentUpdated={() => { void (async () => { if (saveState === "saved") { const requestVersion = editVersionRef.current; const expectedBaseRevision = document.currentRevisionNumber; try { const synced = await api.fetchDocument(documentId); if (editVersionRef.current === requestVersion && draftRef.current?.baseRevisionNumber === expectedBaseRevision) { saveLocalDraft(documentId, documentToDraft(synced)); } } catch { /* Reload below preserves recovery if pre-sync fails. */ } } setReloadToken((value) => value + 1); })(); }} /></Inspector>
       <Inspector open={propertiesOpen} onClose={() => setPropertiesOpen(false)} title="笔记属性与关联" id="document-properties"><div className="space-y-4"><AssetLearningLinks assetType="document" assetId={documentId} /><PropertiesPanel documentId={documentId} /><ReadOnlyPropertiesPanel documentId={documentId} /><RelationAuthoringPanel documentId={documentId} basePath={basePath} /><BacklinksPanel documentId={documentId} basePath={basePath} /><RevisionReviewPanel documentId={documentId} /></div></Inspector>
       <VersionHistoryDrawer documentId={documentId} open={historyOpen} onClose={() => setHistoryOpen(false)} onRestore={restoreRevision} api={api} />
