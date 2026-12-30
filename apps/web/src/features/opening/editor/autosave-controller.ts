@@ -47,7 +47,7 @@ export function createAutosaveController(options: {
   return {
     schedule() { if (disposed) return; halted = false; if (composing) dirtyWhileComposing = true; else if (inFlight) pendingFollowUp = true; else arm(); },
     cancel() { clearTimer(); dirtyWhileComposing = false; pendingFollowUp = false; },
-    setComposing(next) { if (disposed) return; composing = next; if (next) clearTimer(); else if (dirtyWhileComposing) { dirtyWhileComposing = false; if (!halted) arm(); } },
+    setComposing(next) { if (disposed) return; composing = next; if (next) { if (timer !== null) dirtyWhileComposing = true; clearTimer(); } else if (dirtyWhileComposing) { dirtyWhileComposing = false; if (!halted) arm(); } },
     async flush() { if (disposed) return; halted = false; clearTimer(); if (composing) { dirtyWhileComposing = true; return; } await run(); },
     notifyExternalSaveFinished: applyOutcome,
     dispose() { disposed = true; clearTimer(); },

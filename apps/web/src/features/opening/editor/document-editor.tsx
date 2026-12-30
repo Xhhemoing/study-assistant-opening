@@ -35,7 +35,6 @@ import {
   type DraftConflict,
 } from "./document-editor-model";
 import {
-  createBlockId,
   createLocalDraftStorageKey,
   draftBlocksToEditorBlocks,
   editorBlocksToDraftBlocks,
@@ -144,15 +143,16 @@ export function DocumentEditor({
     return () => window.removeEventListener("keydown", handleSave);
   }, []);
 
+  const loadedDocumentId = document?.id;
   useEffect(() => {
-    if (!document || snippetInsertedRef.current) return;
+    if (loadedDocumentId !== documentId || snippetInsertedRef.current) return;
     setPendingSnippet(loadPendingSnippet({
       search: window.location.search,
       documentId,
       currentNamespace: getVerifiedSessionNamespace(),
     }));
     setSnippetError("");
-  }, [document, documentId, reloadToken]);
+  }, [loadedDocumentId, documentId, reloadToken]);
 
   function enterConflict(reason: DraftConflict["reason"] | null) {
     conflictRef.current = reason;
@@ -262,15 +262,15 @@ export function DocumentEditor({
   }
 
   function getActiveBlockId(): string | null {
-    try {
-      return editor.getTextCursorPosition().block?.id ?? editor.document[editor.document.length - 1]?.id ?? null;
-    } catch {
-      return editor.document[editor.document.length - 1]?.id ?? null;
-    }
+    return editorContainerRef.current ? editor.getTextCursorPosition().block.id : null;
   }
 
   function insertSnippetAtBlock(input: { targetBlockId: string; text: string }) {
     if (pendingSnippet.status !== "ready" || snippetBusy || snippetInsertedRef.current) return;
+    if (pendingSnippet.payload.namespace !== getVerifiedSessionNamespace() || pendingSnippet.payload.documentId !== documentId || conflictRef.current) {
+      setSnippetError("请确认账号和笔记版本后重新打开选段");
+      return;
+    }
     const base = draftRef.current ?? draft;
     if (!base) {
       setSnippetError("编辑器尚未就绪");
@@ -280,13 +280,14 @@ export function DocumentEditor({
     setSnippetError("");
     try {
       const liveBlocks = editorBlocksToDraftBlocks(editor.document);
-      const newBlockId = createBlockId();
-      const plan = planSnippetInsertion(liveBlocks, input.targetBlockId || null, input.text, newBlockId);
-      const newBlock = { id: newBlockId, type: "paragraph" as const, content: input.text };
-      if (plan.anchorBlockId) {
-        editor.insertBlocks([newBlock], plan.anchorBlockId, "after");
-      } else {
-        editor.insertBlocks([newBlock], editor.document[0]?.id ?? newBlockId, "after");
+      const newBlockId = pendingSnippet.snippetId;
+      if (!liveBlocks.some(block => block.id === newBlockId)) {
+        if (!liveBlocks.some(block => block.id === input.targetBlockId)) {
+          setSnippetError("原段落已变化，请重新选择插入位置");
+          return;
+        }
+        const plan = planSnippetInsertion(liveBlocks, input.targetBlockId, input.text, newBlockId);
+        editor.insertBlocks([{ id: newBlockId, type: "paragraph", content: input.text }], plan.anchorBlockId!, "after");
       }
       const nextBlocks = editorBlocksToDraftBlocks(editor.document);
       if (!nextBlocks.some((block) => block.id === newBlockId)) {
@@ -338,12 +339,8 @@ export function DocumentEditor({
   }
 
   function insertInlineFormula(formula: string) {
-    try {
-      editor.insertInlineContent(formula);
-      updateBlocks(editor.document);
-    } catch {
-      insertToolBlock("latex", formula.replace(/^\$+|\$+$/g, ""));
-    }
+    editor.insertInlineContent(formula);
+    updateBlocks(editor.document);
   }
 
   function wrapSelectionAsFormula(selected: string) {
@@ -353,12 +350,8 @@ export function DocumentEditor({
   }
 
   function toggleBoldSelection() {
-    try {
-      editor.toggleStyles({ bold: true });
-      updateBlocks(editor.document);
-    } catch {
-      // Ignore if selection is no longer editable.
-    }
+    editor.toggleStyles({ bold: true });
+    updateBlocks(editor.document);
   }
 
   async function saveDocument(): Promise<AutosaveOutcome> {
@@ -409,7 +402,9 @@ export function DocumentEditor({
   }
 
   async function restoreRevision(revision: EditorRevision) {
-    if (!document || saveState === "saving" || conflictRef.current) return;
+    if (!document || saveState === "saving" || conflictRef.current || saveInFlight.current) return;
+    autosaveRef.current?.cancel();
+    saveInFlight.current = true;
     const requestVersion = editVersionRef.current;
     setSaveState("saving");
     setNotice("");
@@ -435,6 +430,7 @@ export function DocumentEditor({
       setSaveState(saveLocalDraft(documentId, result.draft)
         ? result.hasUnsavedChanges ? "unsaved" : "saved"
         : "error");
+      if (result.hasUnsavedChanges) autosaveRef.current?.schedule();
       setNotice(result.hasUnsavedChanges ? "版本已恢复，本地修改仍待保存" : `已恢复到 v${revision.revisionNumber}`);
       if (!result.hasUnsavedChanges) {
         queueLinkIndex(result.draft.blocks, editVersionRef.current);
@@ -447,6 +443,8 @@ export function DocumentEditor({
         setSaveState("error");
       }
       throw error;
+    } finally {
+      saveInFlight.current = false;
     }
   }
 

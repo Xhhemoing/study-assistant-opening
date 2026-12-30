@@ -13,7 +13,7 @@ function renderPreview(tex: string, displayMode: boolean): { html: string; error
     return { html: katex.renderToString(trimmed, { displayMode, throwOnError: true, strict: "ignore", trust: false, maxSize: 10, maxExpand: 120 }), error: "" };
   } catch (err) {
     return {
-      html: katex.renderToString(trimmed, { displayMode, throwOnError: false, strict: "ignore", trust: false }),
+      html: "",
       error: err instanceof Error ? err.message.replace(/^KaTeX parse error:\s*/, "") : "公式语法可能有误",
     };
   }
@@ -66,7 +66,6 @@ export function EditorTools({
           <button type="button" className={ui.quiet} onClick={() => onInsertBlock("codeBlock")}><Code2 size={14} aria-hidden="true" />代码</button>
           <button type="button" className={ui.quiet} onClick={() => onInsertBlock("checkListItem")}><CheckSquare size={14} aria-hidden="true" />待办</button>
         </div>
-        <span className="hidden text-xs text-text-3 sm:inline">输入 / 可唤出块菜单</span>
       </div>
       {selectionText ? (
         <div role="toolbar" aria-label="选区快捷工具" className="flex flex-wrap items-center gap-1.5 rounded-xl border border-studio-pine-border bg-studio-pine-soft/70 px-3 py-1.5 text-xs">
@@ -87,14 +86,14 @@ export function EditorTools({
             <button type="button" className={ui.icon} aria-label="关闭公式编辑" onClick={() => setFormulaOpen(false)}><X size={14} aria-hidden="true" /></button>
           </div>
           <div className="mt-2.5 grid gap-2.5 sm:grid-cols-2">
-            <label className="min-w-0"><span className="sr-only">输入 LaTeX 公式</span><textarea aria-label="LaTeX 公式源码" className={`${ui.input} min-h-20 resize-y font-mono text-xs leading-5`} placeholder="例如：\int_0^1 x^2\,dx = \frac{1}{3}" value={tex} onChange={(e) => setTex(e.target.value)} /></label>
+            <label className="min-w-0"><span className="sr-only">输入 LaTeX 公式</span><textarea aria-label="LaTeX 公式源码" className={`${ui.input} min-h-20 resize-y font-mono text-xs leading-5`} placeholder="例如 \int_0^1 x^2\,dx = \frac{1}{3}" value={tex} onChange={(e) => setTex(e.target.value)} /></label>
             <div className="min-w-0 rounded-xl border border-line bg-surface px-3 py-2.5">
               <p className="text-xs text-text-3">KaTeX 实时预览</p>
               {preview.html ? <div className="mt-1.5 overflow-x-auto py-1 text-text" dangerouslySetInnerHTML={{ __html: preview.html }} /> : <p className="mt-2 text-xs text-text-3">输入公式后在此查看排版效果</p>}
               {preview.error ? <p role="alert" className="mt-1.5 text-xs text-vermilion">{preview.error}</p> : null}
             </div>
           </div>
-          <div className="mt-2.5"><button type="button" className={ui.primary} disabled={!tex.trim()} onClick={insertFormula}>插入公式</button></div>
+          <div className="mt-2.5"><button type="button" className={ui.primary} disabled={!tex.trim() || Boolean(preview.error)} onClick={insertFormula}>插入公式</button></div>
         </section>
       ) : null}
     </div>

@@ -46,11 +46,10 @@ export function loadPendingSnippet(input: {
     ({ status: "error", snippetId, reason, message });
   if (!isSnippetUuid(snippetId)) return err("invalid-id", "待插入片段编号无效，原笔记和暂存内容未改动。");
   if (!input.currentNamespace) return err("no-session", "尚未确认当前登录会话，已保留待插入片段，请刷新或登录后重试。");
-  const storage = input.storage ?? (typeof window !== "undefined" ? window.sessionStorage : null);
-  if (!storage) return err("storage-unavailable", "当前无法读取浏览器暂存区，请恢复存储后重试。");
+
   const storageKey = createInsertSnippetStorageKey(snippetId);
   let raw: string | null;
-  try { raw = storage.getItem(storageKey); } catch { return err("storage-unavailable", "当前无法读取浏览器暂存区，请恢复存储后重试。"); }
+  try { raw = (input.storage ?? window.sessionStorage).getItem(storageKey); } catch { return err("storage-unavailable", "当前无法读取浏览器暂存区，请恢复存储后重试。"); }
   if (raw === null) return err("missing", "未找到对应的待插入片段，可能已被取消或跨标签页失效。");
   const payload = parseInsertSnippetPayload(raw);
   if (!payload) return err("malformed", "待插入片段格式异常，已保留原记录且不会写入笔记。");
